@@ -6,8 +6,35 @@ function setup(agent='codex') {
     const h = createHarness([],agent);
     for (const name of ['selectedProviderMetadata','providerChoices','modelChoices','modelMetadata','modelDirty','effortChoices','tierChoices','activeProvider','officialProviderInUse','thirdPartyProviders'])
         Object.defineProperty(h.state,name,{get:()=>h.options.computed[name].call(h.state)});
+    Object.defineProperty(h.state,'sessionModelValue',{
+        get:()=>h.options.computed.sessionModelValue.get.call(h.state),
+        set:value=>h.options.computed.sessionModelValue.set.call(h.state,value)
+    });
     return h;
 }
+
+test('Hermes provider changes tolerate the model picker clearing its selected option',async()=>{
+    const {state,posts}=setup('hermes');
+    state.models=[{slug:'third',models:['old-model']},{slug:'chatgpt',models:['gpt-6.1-sol']}];
+    state.selected={id:'session-1',provider:'third',model:'old-model'};
+    state.resetModelSelection();
+    state.modelSelection.provider='chatgpt';state.providerChanged();
+    for(const value of [undefined,null]) {
+        state.sessionModelValue=value;
+        assert.equal(state.modelSelection.model,'');
+        assert.equal(state.sessionModelValue,'');
+        assert.equal(state.hasInput(state.modelSelection.model),false);
+        assert.equal(state.modelDirty,true);
+        await state.saveModel();
+    }
+    assert.equal(posts.length,0);
+    state.sessionModelValue='gpt-6.1-sol';
+    assert.equal(state.modelChoices[0].id,'gpt-6.1-sol');
+    assert.equal(state.modelSelection.model,'gpt-6.1-sol');
+    state.resetModelSelection();
+    assert.equal(state.sessionModelValue,'old-model');
+    assert.equal(state.modelDirty,false);
+});
 
 test('official aliases resolve their catalog without changing the session provider id', () => {
     const {state} = setup();

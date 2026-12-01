@@ -290,7 +290,12 @@
                 }).filter(row=>row.id);
                 return [...new Map(choices.map(row=>[row.id,row])).values()];
             },
-            switchModelValid() {return !!this.providerSwitch.model.trim() && (this.providerSwitchCustomModel || this.switchModelChoices.some(row=>row.id===this.providerSwitch.model));},
+            switchModelValid() {return this.hasInput(this.providerSwitch.model) && (this.providerSwitchCustomModel || this.switchModelChoices.some(row=>row.id===this.providerSwitch.model));},
+            sessionModelValue: {
+                get() { return typeof this.modelSelection.model==='string'?this.modelSelection.model:''; },
+                // ViewUI Select emits undefined when its selected option disappears during a catalog change.
+                set(value) { this.modelSelection.model=typeof value==='string'?value:''; }
+            },
             selectedProviderMetadata() {return this.models.find(row=>this.providerMatches(row,this.modelSelection.provider))||{};},
             providerChoices() { return this.models.map(p=>({id:this.providerMatches(p,this.modelSelection.provider)?this.modelSelection.provider:p.slug||p.id||'',name:p.name||p.slug||p.id})); },
             modelChoices() {
@@ -589,6 +594,7 @@
             },
             // These helpers take arguments and mutate live state; they must not be Vue computed properties.
             projectRootsOf(project) { return (project?.roots || []).map(root => root?.path).filter(Boolean); },
+            hasInput(value) { return typeof value==='string' && value.trim().length>0; },
             asText(value) {
                 try {
                     if (typeof value === 'string') return value;
@@ -1374,7 +1380,7 @@
                 this.modelSaveError='';this.modelNotice='';
             },
             async saveModel() {
-                if(this.modelSaving || !this.selectedId || !this.modelSelection.model.trim() || !this.modelDirty)return;
+                if(this.modelSaving || !this.selectedId || !this.hasInput(this.modelSelection.model) || !this.modelDirty)return;
                 if(this.agent==='hermes'&&!this.modelSessionSupported){
                     this.modelSaveError='当前 Hermes 版本仅支持全局模型设置，请打开 Hermes 管理';return;
                 }
