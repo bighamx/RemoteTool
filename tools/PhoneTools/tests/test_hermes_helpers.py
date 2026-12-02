@@ -260,6 +260,19 @@ class UiHelperTests(unittest.TestCase):
 
 @unittest.skipUnless(SKILL, "Set REMOTETOOL_HERMES_SKILL for installed Hermes helper tests")
 class McpHelperTests(unittest.TestCase):
+    def test_install_uses_longer_transport_budget_without_retrying(self):
+        client = self.client()
+        client.initialize()
+        original = client._opener.open
+        budgets = []
+        def opening(req, timeout):
+            budgets.append(timeout)
+            return original(req, timeout=timeout)
+        with patch.object(client._opener, "open", side_effect=opening):
+            client.call("phone_manage_app", {"action": "install", "name": "test.apk"})
+            client.call("phone_get_capabilities")
+        self.assertEqual([130, client.timeout], budgets)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.env = patch.dict(os.environ, {"HERMES_HOME": self.temp.name, "HERMES_SESSION_ID": "",

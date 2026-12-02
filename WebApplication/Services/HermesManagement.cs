@@ -33,7 +33,7 @@ public sealed class HermesManagement(IConfiguration configuration)
     public void EndMaintenance() { lock (maintenanceGate) maintenance = false; }
     public async Task<JsonElement> Invoke(string action, JsonElement? body, CancellationToken ct)
     {
-        var mutation = !action.StartsWith("admin_") && action is not ("session_search" or "session_context" or "run_lookup" or "providers" or "model_info" or "model_options" or "model_reasoning" or "api_server_status");
+        var mutation = !action.StartsWith("admin_") && action is not ("session_archive_list" or "session_search" or "session_context" or "run_lookup" or "providers" or "model_info" or "model_options" or "model_reasoning" or "api_server_status");
         lock (maintenanceGate) { if (mutation) { if (maintenance) throw new InvalidOperationException("网关正在维护，请完成或取消维护后再修改配置"); mutations++; } }
         try {
         var profiles = new HermesProfiles(configuration);

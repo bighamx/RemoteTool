@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit
 class PhoneRelay(private val engine: PhoneEngine, url: String, private val cookie: String) {
     private val endpoint = url.trimEnd('/').replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/ws/phone-agent"
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private val incoming = java.util.concurrent.ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, java.util.concurrent.ArrayBlockingQueue(64))
     private val worker = java.util.concurrent.ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, java.util.concurrent.ArrayBlockingQueue(8))
     private val backgroundWorker = java.util.concurrent.ThreadPoolExecutor(4, 4, 0, TimeUnit.MILLISECONDS, java.util.concurrent.ArrayBlockingQueue(16))
     private val assistanceWorker = java.util.concurrent.ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, java.util.concurrent.ArrayBlockingQueue(8))
@@ -42,6 +43,13 @@ class PhoneRelay(private val engine: PhoneEngine, url: String, private val cooki
             }
             override fun onMessage(ws: WebSocket, text: String) {
                 if (closed || socket !== ws) return
+                val receivedAt = android.os.SystemClock.elapsedRealtime()
+                // Keep database and presence processing off OkHttp's frame reader.
+                try { incoming.execute { runCatching { receive(ws, text, receivedAt) }.onFailure { ws.cancel() } } }
+                catch (_: java.util.concurrent.RejectedExecutionException) { ws.cancel() }
+            }
+            private fun receive(ws: WebSocket, text: String, receivedAt: Long) {
+                if (closed || socket !== ws) return
                 val message = runCatching { JSONObject(text) }.getOrNull() ?: return
                 if (message.optString("type") == "ready") { state = "已连接"; return }
                 if (message.optString("type") == "agent_presence") {
@@ -58,7 +66,6 @@ class PhoneRelay(private val engine: PhoneEngine, url: String, private val cooki
                     return
                 }
                 if (message.optString("type") != "invoke" || closed) return
-                val receivedAt = android.os.SystemClock.elapsedRealtime()
                 val tool = message.optString("tool")
                 val owner = "web:" + message.optString("agent_id", "server").take(160)
                 val auditId = try { engine.connectionLog.begin(owner, message.optString("agent_name", "Agent"), message.optString("request_id"), tool, message.optJSONObject("arguments") ?: JSONObject(), queued = true) }
@@ -90,13 +97,14 @@ class PhoneRelay(private val engine: PhoneEngine, url: String, private val cooki
             override fun onClosed(ws: WebSocket, code: Int, reason: String) { retry(ws, reason) }
         })
     }
-    private fun retry(ws: WebSocket, message: String) {
+    @Synchronized private fun retry(ws: WebSocket, message: String) {
         if (closed || socket !== ws) return
+        socket = null
         engine.webDisconnected()
         presence.clear()
         state = "离线：$message"
         scheduler.schedule({ connect() }, minOf(30L, 1L shl minOf(attempts++, 5)), TimeUnit.SECONDS)
     }
-    fun close() { closed = true; engine.webDisconnected(); socket?.close(1000, "stopped"); scheduler.shutdownNow(); worker.shutdown(); backgroundWorker.shutdown(); assistanceWorker.shutdown(); client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll(); state = "未连接" }
+    fun close() { closed = true; engine.webDisconnected(); socket?.close(1000, "stopped"); scheduler.shutdownNow(); incoming.shutdown(); worker.shutdown(); backgroundWorker.shutdown(); assistanceWorker.shutdown(); client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll(); state = "未连接" }
     companion object { @Volatile var state = "未连接"; private set }
 }

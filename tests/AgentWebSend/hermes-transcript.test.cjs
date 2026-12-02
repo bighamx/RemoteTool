@@ -40,10 +40,10 @@ test('leading reasoning envelopes are presentation-only; user quotes, code and C
  s.agent='codex';assert.equal(s.messageText(assistant(1,'</think>literal')),'</think>literal');
 });
 
-test('complete Hermes lists remove expired cron placeholders but incomplete pages retain older conversations and drafts',async()=>{
+test('complete Hermes lists remove absent rows but incomplete pages retain older conversations and drafts',async()=>{
  const h=fixture(),s=h.state;s.sessions=[{id:'session-1'},{id:'ghost',source:'cron'},{id:'older'}];s.draft='未发送';
  h.api.get=async()=>({data:[{id:'session-1'},{id:'new'}],has_more:true});await s.refreshSessionStatuses();
- assert.deepEqual(Array.from(s.sessions,x=>x.id),['new','session-1','older']);assert.equal(s.draft,'未发送');
+ assert.deepEqual(Array.from(s.sessions,x=>x.id),['new','session-1','ghost','older']);assert.equal(s.draft,'未发送');
  h.api.get=async()=>({data:[{id:'session-1'}],has_more:false});await s.refreshSessionStatuses();
  assert.deepEqual(Array.from(s.sessions,x=>x.id),['session-1']);assert.equal(s.selectedId,'session-1');assert.equal(s.draft,'未发送');
 });

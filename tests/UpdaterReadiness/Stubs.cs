@@ -3,6 +3,7 @@ namespace RemoteTool.WebApi.Services {
     public static class RemoteToolPaths {
         public static string ProgramData = "";
         public static string RunRegistry => Path.Combine(ProgramData, "runs.json");
+        public static string CodexManagedTools => Path.Combine(ProgramData, "codex-tools");
         public static string CodexState => Path.Combine(ProgramData, "native");
     }
     public static class ServerBuild { public static string Version => "test"; }

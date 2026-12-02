@@ -1,5 +1,9 @@
 # RemoteTool 手机 MCP 契约
 
+2026-11-30 更新：初始化之后必须携带有效 Mcp-Session-Id，直连/转发均拒绝无会话工具调用。直接 REST invocation 和状态查询使用相同 owner 会话头。Journal v4 对写回执按 owner 保留最近 40 条（每 owner 8 MiB），普通读取另设 40 条缓存，总正文预算 32 MiB，裁剪始终保留 digest/owner/状态与时间。敏感工具缓存带 cached_payload_redacted=true，仅返回执行元数据，实时输出照常返回。该字段表示正文出于隐私未持久保存，不授权重放。日志隐藏输入正文、命令、stdout/stderr、参数/values/extras 等字段。
+
+无障碍采集的系统读取与快照缓存锁分离；清理发生在采集中时，该次采集返回 cancelled，不能发布已清理连接的新快照。动作的 guard、selector 与 wait 基线复用同一次执行前观察，动作后仍采集新状态。Root 状态 root_check 报告最近一次主动检测的时间和结果，不代表永久授权。
+
 本脚本面向 schema_version=3。能力清单共 30 个工具，实际 tools/list 会按权限过滤；无需为旧服务保留执行分支。标准 MCP 协议版本协商与应用工具 Schema 是两个不同维度。
 
 ## 地址与鉴权

@@ -26,6 +26,15 @@ plugin = load("phone_plugin", ROOT / "hermes_plugin" / "__init__.py")
 
 
 class PhoneClientTests(unittest.TestCase):
+    def test_observe_cli_uses_independent_subcommand_and_output_mode(self):
+        for extra, expected in (([], "compact"), (["--mode", "text"], "text"), (["--mode", "raw"], "raw")):
+            with patch.object(cli, "PhoneClient") as factory, contextlib.redirect_stdout(io.StringIO()):
+                factory.return_value.call.return_value = {"ok": True}
+                cli.main(["--agent", "test-chat", "observe", *extra])
+                call = factory.return_value.call.call_args
+                self.assertEqual("phone_observe", call.args[0])
+                self.assertEqual(expected, call.args[1]["mode"])
+
     def setUp(self):
         self.calls = []
         self.next_error = None

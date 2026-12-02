@@ -15,6 +15,7 @@ internal class PhoneCloudConfiguration(private val context: Context) {
     private val tunnels get() = context.getSharedPreferences("port-tunnels", 0)
     private val booleans = mapOf("direct" to true, "advanced" to false, "root" to false, "shizuku" to true)
     private val displayBooleans = mapOf("agent-overlay" to true, "agent-island" to true)
+    private val intentBooleans = listOf("auto-restore", "accessibility-wanted")
 
     fun export(devices: JSONArray): Pair<JSONObject, JSONObject> {
         val settings = PhoneSettings(context)
@@ -23,6 +24,7 @@ internal class PhoneCloudConfiguration(private val context: Context) {
         val tools = JSONObject().apply {
             booleans.forEach { (key, default) -> put(key, phone.getBoolean(key, default)) }
             displayBooleans.forEach { (key, default) -> put(key, phone.getBoolean(key, default)) }
+            put("auto-restore", settings.autoRestore); put("accessibility-wanted", settings.accessibilityWanted)
             put("port", settings.port); put("address", settings.address)
             put("connectionTab", settings.connectionTab); put("relays", relays)
         }
@@ -42,6 +44,7 @@ internal class PhoneCloudConfiguration(private val context: Context) {
             val tools = settings.getJSONObject("phoneTools")
             booleans.keys.forEach { require(tools.get(it) is Boolean) { "手机操控开关无效" } }
             displayBooleans.keys.forEach { if (tools.has(it)) require(tools.get(it) is Boolean) { "Agent 提示开关无效" } }
+            intentBooleans.forEach { if (tools.has(it)) require(tools.get(it) is Boolean) { "运行意图开关无效" } }
             require(tools.get("port") is Int && tools.getInt("port") in 1024..65535) { "手机操控端口无效" }
             val address = tools.getString("address")
             require(tools.get("address") is String && address.length <= 253 &&
@@ -84,6 +87,7 @@ internal class PhoneCloudConfiguration(private val context: Context) {
             val editor = phone.edit().remove("enabled")
             booleans.keys.forEach { editor.putBoolean(it, tools.getBoolean(it)) }
             displayBooleans.forEach { (key, default) -> editor.putBoolean(key, tools.optBoolean(key, default)) }
+            intentBooleans.forEach { if (tools.has(it)) editor.putBoolean(it, tools.getBoolean(it)) }
             editor.putInt("port", tools.getInt("port")).putString("address", tools.getString("address"))
                 .putString("connection-tab", tools.getString("connectionTab"))
             val relays = tools.getJSONObject("relays")

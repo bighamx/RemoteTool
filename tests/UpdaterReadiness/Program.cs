@@ -87,6 +87,25 @@ try {
         Assert(result["ready"]!.GetValue<bool>()==(scenario=="idle"),"Hermes readiness: "+scenario);
         Assert((registry.Query("hermes","session")==null)==(scenario=="idle"),"Hermes hint cleanup needs fresh idle plus native not-found: "+scenario);
     }
+    foreach (var status in new[] { "preparing", "sending", "pending_verification", "completed", "failed", "skipped" }) {
+        RemoteToolPaths.ProgramData = Path.Combine(root, "warmup-" + status);
+        var updates = Path.Combine(RemoteToolPaths.ProgramData, "updates");
+        Directory.CreateDirectory(updates);
+        var job = new UpdateJob(Guid.NewGuid().ToString("N"), "waiting", "", 0, "test", SourceBuild: true);
+        UpdateContract.WriteJob(updates, job);
+        var statePath = Path.Combine(RemoteToolPaths.CodexState, "workspace-warmup", "state.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(statePath)!);
+        var state = new JsonObject { ["workspaces"] = new JsonObject { ["workspace"] = new JsonObject { ["status"] = status } } };
+        File.WriteAllText(statePath, state.ToJsonString());
+        var before = File.ReadAllText(statePath);
+        HttpResponseMessage Reply() => new(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        using var service = new ServerUpdateService(new Clients(), new ConfigurationBuilder().Build(), new TestEnvironment(root),
+            new HermesManagement(), new HermesProfiles(), new HermesBridge(Reply), new CodexBridge(Reply), new ClaudeBridge(), new RunRegistry(), new UpdaterBootstrap());
+        var result = JsonSerializer.SerializeToNode(await service.Readiness(job.Id, default))!;
+        var pending = status is "preparing" or "sending" or "pending_verification";
+        Assert(result["ready"]!.GetValue<bool>() == !pending, "Warmup readiness: " + status);
+        Assert(File.ReadAllText(statePath) == before, "Readiness must preserve warmup receipts: " + status);
+    }
     Console.WriteLine($"Updater readiness: {checks} real-service checks passed");
 } finally { Directory.Delete(root, true); }
 

@@ -169,7 +169,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const path = location.pathname.toLowerCase();
         let current = 'home';
         const route = location.hash.match(/^#\/([^?]*)/)?.[1];
-        if (route) current = ({home:'home',storage:'storage',cloudflare:'cloudflare',identity:'identity',system:'controls',processes:'processes',desktop:'screenshot',terminal:'terminal',docker:'docker','docker/images':'docker','docker/compose':'docker',files:'files',jobs:'hangfire',codex:'codex',hermes:'hermes',claude:'claude'})[route] || 'home';
+        if (route) current = ({home:'home',storage:'storage',cloudflare:'cloudflare',identity:'identity',system:'controls',processes:'processes',desktop:'screenshot',terminal:'terminal',docker:'docker','docker/images':'docker','docker/compose':'docker',files:'files',jobs:'hangfire','codex-usage':'codex',codex:'codex',hermes:'hermes',claude:'claude'})[route] || 'home';
         else if (path.startsWith('/agents/')) current = path.includes('claude') ? 'claude' : path.includes('hermes') ? 'hermes' : 'codex';
         else if (path.startsWith('/hangfire')) current = 'hangfire';
         else if (path.startsWith('/remote')) {

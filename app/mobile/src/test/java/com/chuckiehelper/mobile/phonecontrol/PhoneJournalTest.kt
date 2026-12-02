@@ -17,6 +17,22 @@ class PhoneJournalTest {
     private lateinit var context: Context
     @Before fun setup() { context = ApplicationProvider.getApplicationContext(); context.deleteDatabase("phone-tools.db") }
     private fun receipt() = JSONObject().put("isError", false).put("structuredContent", JSONObject().put("ok", true))
+    @Test fun readsCannotEvictAnotherOwnersWriteReceipt() {
+        PhoneJournal(context).use { j ->
+            j.begin("write", "write", "writer"); j.finish("write", receipt())
+            repeat(100) { i -> j.begin("read-$i", "read-$i", "observer", important = false); j.finish("read-$i", receipt()) }
+            assertTrue(j.status("write", "writer").getBoolean("receipt_available"))
+            assertEquals("completed_pruned", j.status("read-0", "observer").getString("state"))
+        }
+    }
+    @Test fun oversizedReceiptIsPrunedWithoutDeletingItsNoReplayRecord() {
+        PhoneJournal(context).use { j ->
+            j.begin("large", "large", "owner")
+            j.finish("large", receipt().put("padding", "x".repeat(8 * 1024 * 1024)))
+            assertEquals("completed_pruned", j.status("large", "owner").getString("state"))
+            assertEquals("delivery_unknown", assertThrows(PhoneToolError::class.java) { j.claim("large", "large", "owner") }.code)
+        }
+    }
     @Test fun claimAndToolStartHaveDifferentDiagnosticMeaning() {
         PhoneJournal(context).use { j ->
             j.begin("op", "digest", "owner")
@@ -89,7 +105,7 @@ class PhoneJournalTest {
             assertTrue(j.status("unfinished", "owner").isNull("started_at"))
             assertTrue(j.existing("cached", "digest3")!!.getJSONObject("structuredContent").getBoolean("ok"))
             assertTrue(j.status("cached", "owner").isNull("finished_at"))
-            assertEquals(3, j.readableDatabase.version)
+            assertEquals(4, j.readableDatabase.version)
         }
     }
     @Test fun lateCompletionRetainsReceiptEvenWhenCreatedBeforeFortyNewerCalls() {

@@ -110,6 +110,29 @@ def main():
             result = {"error": str(error)}
         print(json.dumps(result, ensure_ascii=True))
         return
+    if action == "session_archive_list":
+        with contextlib.redirect_stdout(io.StringIO()):
+            from hermes_state import SessionDB
+            from hermes_message_actions import _public_session
+            body = request.get("body") or {}
+            offset = int(body.get("offset") or 0)
+            query = str(body.get("query") or "").strip()
+            if offset < 0 or offset > 1000000 or len(query) > 500:
+                raise ValueError("Invalid offset")
+            db = SessionDB()
+            try:
+                rows = db.list_sessions_rich(archived_only=True, order_by_last_active=True,
+                                             compact_rows=True, search_query=query or None, limit=51, offset=offset)
+                data = []
+                for row in rows[:50]:
+                    summary = _public_session(row)
+                    summary["archived"] = True
+                    data.append(summary)
+                result = {"data": data, "has_more": len(rows) > 50, "offset": offset, "limit": 50}
+            finally:
+                db.close()
+        print(json.dumps(result, ensure_ascii=True))
+        return
     if action == "session_search":
         with contextlib.redirect_stdout(io.StringIO()):
             from hermes_state import SessionDB

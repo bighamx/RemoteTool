@@ -45,7 +45,7 @@ class PhoneAccessibility : AccessibilityService() {
         }
     }
     /** Launch checks must not traverse the underlying app, whose large tree can take hundreds of ms. */
-    @Synchronized internal fun observeAppLaunch(owner: String): JSONObject {
+    internal fun observeAppLaunch(owner: String): JSONObject {
         val foreground = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
             .sortedWith(compareByDescending<AccessibilityWindowInfo> { it.isFocused }.thenByDescending { it.isActive }.thenByDescending { it.layer })
             .firstOrNull()?.root
@@ -63,18 +63,26 @@ class PhoneAccessibility : AccessibilityService() {
     }
     private data class Snapshot(val owner: String, val created: Long, val nodes: Map<String, AccessibilityNodeInfo>, val rows: Map<String, JSONObject>, val stable: Map<String, JSONObject>, val scope: String)
     private val snapshots = linkedMapOf<String, Snapshot>()
+    private val observationGate = Any()
+    private var snapshotGeneration = 0L
     @Synchronized fun clearSnapshots(owner: String? = null) {
+        snapshotGeneration++
         snapshots.entries.removeAll { entry ->
             (owner == null || entry.value.owner == owner).also { remove -> if (remove) entry.value.nodes.values.forEach { @Suppress("DEPRECATION") it.recycle() } }
         }
     }
-    @Synchronized fun observe(limit: Int = 400, owner: String = "direct", options: JSONObject = JSONObject()): JSONObject {
+    fun observe(limit: Int = 400, owner: String = "direct", options: JSONObject = JSONObject()): JSONObject = synchronized(observationGate) {
+        collect(limit, owner, options)
+    }
+    private fun collect(limit: Int, owner: String, options: JSONObject): JSONObject {
         val now = android.os.SystemClock.elapsedRealtime()
-        snapshots.entries.filter { now - it.value.created > 30_000 }.map { it.key }.forEach(::removeSnapshot)
-        // Keep enough short-lived history that ordinary reads between two delta calls do
-        // not silently evict the changed_since baseline.
-        while (snapshots.values.count { it.owner == owner } >= 16) removeSnapshot(snapshots.entries.first { it.value.owner == owner }.key)
-        while (snapshots.size >= 64) removeSnapshot(snapshots.keys.first())
+        val generation = synchronized(this) {
+            snapshots.entries.filter { now - it.value.created > 30_000 }.map { it.key }.forEach(::removeSnapshot)
+            // Keep enough short-lived history for ordinary delta reads.
+            while (snapshots.values.count { it.owner == owner } >= 16) removeSnapshot(snapshots.entries.first { it.value.owner == owner }.key)
+            while (snapshots.size >= 64) removeSnapshot(snapshots.keys.first())
+            snapshotGeneration
+        }
         val nodes = linkedMapOf<String, AccessibilityNodeInfo>()
         val snapshot = UUID.randomUUID().toString()
         val rows = JSONArray()
@@ -133,11 +141,18 @@ class PhoneAccessibility : AccessibilityService() {
         roots.forEach { try { visit(it, 0) } finally { @Suppress("DEPRECATION") it.recycle() } }
         val scope = JSONObject(options.toString()).apply { remove("changed_since"); remove("screenshot"); put("selected_window", selected?.id ?: -1); put("selected_package", pkg) }.toString()
         val baseId = options.optString("changed_since")
-        val base = if (baseId.isBlank()) null else snapshots[baseId]
-        val old = base?.takeIf { it.owner == owner && it.scope == scope }
         val indexed = (0 until rows.length()).associate { rows.getJSONObject(it).getString("node_id") to rows.getJSONObject(it) }
         val stable = stableIndex(rows)
-        snapshots[snapshot] = Snapshot(owner, now, nodes, indexed, stable, scope)
+        val base = synchronized(this) {
+            if (snapshotGeneration != generation) {
+                nodes.values.forEach { @Suppress("DEPRECATION") it.recycle() }
+                fail("cancelled", "读取期间连接或快照已清理，请核对连接状态")
+            }
+            val previous = if (baseId.isBlank()) null else snapshots[baseId]
+            snapshots[snapshot] = Snapshot(owner, now, nodes, indexed, stable, scope)
+            previous
+        }
+        val old = base?.takeIf { it.owner == owner && it.scope == scope }
         val signature = java.security.MessageDigest.getInstance("SHA-256").digest(rows.toString().toByteArray()).joinToString("") { "%02x".format(it) }
         val result = info.put("snapshot_id", snapshot).put("package", pkg).put("foreground_package", foregroundPackage.ifBlank { pkg }).put("nodes", rows)
             .put("backend", "accessibility").put("include_unimportant", options.optBoolean("include_unimportant", true)).put("node_actions", true)

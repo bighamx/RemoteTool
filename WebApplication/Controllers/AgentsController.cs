@@ -10,6 +10,9 @@ public sealed class AgentsController : Controller
     [HttpGet("codex")]
     public IActionResult Codex() { ViewBag.Agent = "codex"; ViewBag.Title = "Codex"; return View("Index"); }
 
+    [HttpGet("codex/usage")]
+    public IActionResult CodexUsage() { ViewBag.Title = "Codex 用量规划"; return View("CodexUsage"); }
+
     [HttpGet("claude")]
     public IActionResult Claude() { ViewBag.Agent = "claude"; ViewBag.Title = "Claude Code"; return View("Index"); }
 

@@ -163,6 +163,13 @@
     border-bottom: 1px solid var(--border-color)
 }
 
+.agent-archive-switch {
+    display: flex;
+    flex-shrink: 0;
+    gap: 8px;
+    padding: 0 16px 12px;
+}
+
 .agent-project-picker {
     padding: 0 13px 10px
 }

@@ -106,7 +106,8 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
                 val connection = api
                 val suffix = if (agent == "codex") sessionSearchCursor?.let { "&cursor=${q(it)}" }.orEmpty()
                     else "&offset=$sessionSearchOffset"
-                val result = connection.json("$root/sessions/search?query=${q(query)}$suffix")
+                val searchPath = if (agent == "hermes" && showArchivedSessions) "$root/sessions/archived" else "$root/sessions/search"
+                val result = connection.json("$searchPath?query=${q(query)}$suffix")
                 if (epoch != sessionSearchEpoch || api !== connection) return@launch
                 val rows = result.array("data").objects()
                 noteSessionActivities(rows, activityClock())
@@ -691,6 +692,15 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
     var modelSaving by mutableStateOf(false)
         private set
 
+    var showArchivedSessions by mutableStateOf(false)
+        private set
+    fun setSessionArchiveView(archived: Boolean) {
+        if (agent != "hermes" || loading || sessionListRefreshing) return
+        showArchivedSessions = archived
+        sessionSearchEpoch++; sessionSearchJob?.cancel()
+        sessionSearchResults = emptyList(); sessionSearchLoading = false
+        refreshSessionList()
+    }
     var hasMore by mutableStateOf(false)
         private set
 
@@ -833,6 +843,7 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
     var historyLoading by mutableStateOf(false)
         private set
     private fun saveOfflineSessions() {
+        if (showArchivedSessions) return
         prefs.edit().putString("offlineSessions", org.json.JSONArray(sessions.take(50)).toString()).apply()
     }
     private var compactionNotices = if (agent == "codex") {
@@ -1516,13 +1527,15 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
     private suspend fun refreshSessions(offset: Int = 0) = sessionRefreshMutex.withLock {
         val connection = api
         val requestedAt = activityClock()
+        val archivedView = showArchivedSessions
         loading = true
         var pageRows: List<JSONObject> = emptyList()
         try {
             val result = connection.json(if (agent != "hermes") "$root/sessions" +
                 (if (offset > 0 && nextCursor != null) "?cursor=${q(nextCursor!!)}" else "")
-                else "$root/sessions?offset=$offset")
+                else "$root/sessions${if (archivedView) "/archived" else ""}?offset=$offset")
             if (api !== connection) return@withLock
+            if (archivedView != showArchivedSessions) return@withLock
             val rows = result.array("data").objects()
             pageRows = rows
             noteSessionActivities(rows, requestedAt)
@@ -1731,17 +1744,19 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
         try {
                 val connection = api
                 val requestedAt = activityClock()
-                val page = connection.json("$root/sessions")
+                val archivedView = showArchivedSessions
+                val page = connection.json("$root/sessions" + if (agent == "hermes" && archivedView) "/archived" else "")
+                if (archivedView != showArchivedSessions) return@launch
                 val completePage = page.has("has_more") && !page.optBoolean("has_more")
                 val latest = mergeSessionPage(emptyList(),
-                    inheritSessionContext(sessions, page.array("data").objects()).filter { agent != "hermes" || it.optString("source") != "cron" }) { it.optString("id") }
+                    inheritSessionContext(sessions, page.array("data").objects())) { it.optString("id") }
                 if (api !== connection) return@launch
                 noteSessionActivities(latest, requestedAt)
                 // The server page is sorted by last activity; adopting it wholesale keeps
                 // recently active sessions moving to the top instead of freezing positions.
                 val indexed = latest.associateBy { it.optString("id") }
                 sessions = latest + sessions.filter { it.optString("id") !in indexed &&
-                    (agent != "hermes" || it.optString("source") != "cron" && !completePage) }.map {
+                    (agent != "hermes" || !completePage) }.map {
                     // Page one back-fills every native pin. Absence clears stale cached pins
                     // after another client unpins, archives or deletes an older conversation.
                     if (isSessionPinned(it)) JSONObject(it.toString()).put("pinned", false) else it

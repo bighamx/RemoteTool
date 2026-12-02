@@ -1,5 +1,7 @@
 # Android 手机操控 Agent 使用指南
 
+维护源的技能/客户端更新后，用 `python tools/PhoneTools/sync_skills.py --codex-skill <目录>` 或 `--hermes-skill <目录>` 检查差异；明确更新时加 `--apply`，只替换维护文件、先备份、保存来源哈希。配置和会话缓存保留在原位置。文件同步完成仍需另行确认插件运行时注册，不能据此推断网关热加载成功。
+
 ## v3 高效操作接口
 
 ### Agent 名称与采集方式

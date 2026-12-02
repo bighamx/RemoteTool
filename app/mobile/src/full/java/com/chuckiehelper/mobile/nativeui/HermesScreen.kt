@@ -512,6 +512,14 @@ private fun HermesProfileScreen(api: NativeApi, deviceId: String, agent: String,
             }
         }
         if (displayList) {
+            if (model.agent == "hermes" && model.supportsFeature("archived_sessions")) {
+                Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !model.showArchivedSessions, onClick = { model.setSessionArchiveView(false) },
+                        enabled = !model.loading && !model.sessionListRefreshing, label = { Text("会话") })
+                    FilterChip(selected = model.showArchivedSessions, onClick = { model.setSessionArchiveView(true) },
+                        enabled = !model.loading && !model.sessionListRefreshing, label = { Text("归档会话") })
+                }
+            }
             AgentSessionSearch(filter) { filter = it }
             if (searchingSessions && model.sessionSearchLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (searchingSessions && model.sessionSearchError != null) {

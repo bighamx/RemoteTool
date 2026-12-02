@@ -34,6 +34,8 @@ class PhoneHttpServer(private val engine: PhoneEngine) : NanoHTTPD("0.0.0.0", en
                 if (!accept.contains("application/json") || !accept.contains("text/event-stream")) return json(Response.Status.NOT_ACCEPTABLE, JSONObject().put("error", "Accept must include application/json and text/event-stream"))
                 val message = body(session)
                 val initializing = message.optString("method") == "initialize"
+                if (!initializing && sessionId.isBlank())
+                    return json(Response.Status.BAD_REQUEST, JSONObject().put("code", "session_required"))
                 if (!initializing && sessionId.isNotBlank() && engine.connectionLog.blocked("direct:$sessionId")) {
                     val detail = PhoneEngine.errorResult(PhoneToolError("connection_closed_by_user", "用户已在手机端断开此连接；请重新建立会话，不要自动重发操作。",
                         JSONObject().put("requires_reinitialize", true).put("execution", "not_started")))
@@ -49,7 +51,7 @@ class PhoneHttpServer(private val engine: PhoneEngine) : NanoHTTPD("0.0.0.0", en
                         .put("error", JSONObject().put("code", -32000).put("message", "用户已在手机端断开此连接，请重新建立会话，不要自动重发操作")
                             .put("data", JSONObject().put("code", "connection_closed_by_user").put("retryable", false).put("requires_reinitialize", true))))
                 val mcp = PhoneMcp({ PhoneToolCatalog.tools(it && engine.settings.advanced) }, { name, args, id, advanced ->
-                    if (client == null) engine.invoke(name, args, id, advanced)
+                    if (client == null) PhoneEngine.errorResult(PhoneToolError("session_required", "请先初始化 MCP 会话"))
                     else try { sessions.withClient(client) { engine.invoke(name, args, id, advanced, agentId = client.owner, agentName = client.name) } }
                     catch (error: Exception) { PhoneEngine.errorResult(error) }
                 })
@@ -82,11 +84,18 @@ class PhoneHttpServer(private val engine: PhoneEngine) : NanoHTTPD("0.0.0.0", en
             if (session.method == Method.GET && path == "/api/phone/v1/devices/${engine.settings.id}/capabilities") return json(Response.Status.OK, engine.capabilities())
             if (session.method == Method.GET && path == "/api/phone/v1/tools") return json(Response.Status.OK, JSONObject().put("tools", PhoneToolCatalog.tools(engine.settings.advanced)))
             if (session.method == Method.POST && path == "/api/phone/v1/invocations") {
+                val client = sessions.get(session.headers["mcp-session-id"].orEmpty())
+                    ?: return json(Response.Status.BAD_REQUEST, JSONObject().put("code", "session_required"))
                 val b = body(session)
                 val args = b.optJSONObject("arguments") ?: JSONObject()
-                return json(Response.Status.OK, engine.invoke(b.getString("tool"), args, b.getString("request_id"), deadline = b.optLong("deadline", System.currentTimeMillis() + PhoneToolPolicy.timeoutMs(b.getString("tool"), args))))
+                return json(Response.Status.OK, sessions.withClient(client) { engine.invoke(b.getString("tool"), args, b.getString("request_id"),
+                    deadline = b.optLong("deadline", System.currentTimeMillis() + PhoneToolPolicy.timeoutMs(b.getString("tool"), args)), agentId = client.owner, agentName = client.name) })
             }
-            if (session.method == Method.GET && path.startsWith("/api/phone/v1/invocations/")) return json(Response.Status.OK, engine.status(path.substringAfterLast('/')))
+            if (session.method == Method.GET && path.startsWith("/api/phone/v1/invocations/")) {
+                val client = sessions.get(session.headers["mcp-session-id"].orEmpty())
+                    ?: return json(Response.Status.BAD_REQUEST, JSONObject().put("code", "session_required"))
+                return json(Response.Status.OK, sessions.withClient(client) { engine.status(path.substringAfterLast('/'), client.owner) })
+            }
             return json(Response.Status.NOT_FOUND, JSONObject().put("error", "not_found"))
         } catch (e: Exception) { return json(Response.Status.BAD_REQUEST, PhoneEngine.errorResult(e)) }
     }
@@ -106,6 +115,8 @@ class PhoneHttpServer(private val engine: PhoneEngine) : NanoHTTPD("0.0.0.0", en
         val body = data.toString()
         val serialized = (System.nanoTime() - start) / 1_000_000.0
         return newFixedLengthResponse(status, "application/json; charset=utf-8", body).apply {
+            // Rejections may precede body parsing. Never reuse a socket with unread bytes.
+            if (status.requestStatus >= 400) closeConnection(true)
             addHeader("Cache-Control", "no-store")
             addHeader("X-RemoteTool-Serialize-Ms", serialized.toString())
             addHeader("X-RemoteTool-Response-Bytes", body.toByteArray(Charsets.UTF_8).size.toString())

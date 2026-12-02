@@ -12,6 +12,7 @@ import java.util.UUID
 /** User-visible local history. Separate from the durable no-replay journal. */
 class PhoneConnectionLog(context: Context) : SQLiteOpenHelper(context, "phone-connections.db", null, 1) {
     private val active = linkedMapOf<String, String>()
+    private var lastTrim = 0L
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE connections(id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, source TEXT NOT NULL, details TEXT NOT NULL, started INTEGER NOT NULL, last_seen INTEGER NOT NULL, ended INTEGER, reason TEXT)")
         db.execSQL("CREATE TABLE activity(id TEXT PRIMARY KEY, connection_id TEXT NOT NULL, request_id TEXT NOT NULL, tool TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER, state TEXT NOT NULL, arguments TEXT NOT NULL, result TEXT)")
@@ -19,10 +20,15 @@ class PhoneConnectionLog(context: Context) : SQLiteOpenHelper(context, "phone-co
         db.execSQL("CREATE TABLE blocked(owner TEXT PRIMARY KEY, created INTEGER NOT NULL)")
     }
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        db.execSQL("CREATE INDEX IF NOT EXISTS activity_started ON activity(started DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS connections_started ON connections(started DESC)")
+    }
     init {
         writableDatabase.execSQL("UPDATE connections SET ended=?,reason='process_restarted' WHERE ended IS NULL", arrayOf(System.currentTimeMillis()))
         writableDatabase.execSQL("UPDATE activity SET ended=?,state='delivery_unknown',result=? WHERE ended IS NULL", arrayOf(System.currentTimeMillis(), "{\"code\":\"delivery_unknown\",\"retryable\":false,\"message\":\"进程退出，操作结果未知，请核对后再操作\"}"))
-        trim()
+        trim(force = true)
     }
     @Synchronized fun blocked(owner: String): Boolean = readableDatabase.rawQuery("SELECT 1 FROM blocked WHERE owner=?", arrayOf(owner)).use { it.moveToFirst() }
     @Synchronized fun requireOpen(owner: String) {
@@ -92,13 +98,16 @@ class PhoneConnectionLog(context: Context) : SQLiteOpenHelper(context, "phone-co
     private fun query(sql: String, args: Array<String>): List<JSONObject> = readableDatabase.rawQuery(sql, args).use { cursor -> buildList {
         while (cursor.moveToNext()) add(JSONObject().apply { cursor.columnNames.forEachIndexed { index, column -> put(column, when (cursor.getType(index)) { Cursor.FIELD_TYPE_NULL -> JSONObject.NULL; Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(index); else -> cursor.getString(index) }) } })
     } }
-    private fun trim() {
+    private fun trim(force: Boolean = false) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && now - lastTrim < 60_000L) return
+        lastTrim = now
         val before = System.currentTimeMillis() - 30L * 24 * 60 * 60_000
         writableDatabase.execSQL("DELETE FROM activity WHERE ended IS NOT NULL AND (started<? OR id NOT IN (SELECT id FROM activity ORDER BY started DESC LIMIT 20000))", arrayOf(before))
         writableDatabase.execSQL("DELETE FROM connections WHERE ended IS NOT NULL AND (started<? OR id NOT IN (SELECT id FROM connections ORDER BY started DESC LIMIT 20000)) AND id NOT IN (SELECT connection_id FROM activity)", arrayOf(before))
     }
     companion object {
-        private val secrets = Regex("(?i)(authorization|cookie|token|password|passwd|secret|api[_-]?key)")
+        private val secrets = Regex("(?i)(authorization|cookie|token|password|passwd|secret|api[_-]?key)|^(text|description|command|stdout|stderr|parameters|values|extras|selection_args)$")
         internal fun safeJson(value: Any?): String {
             var budget = 48_000
             fun clean(node: Any?, depth: Int = 0): Any? {

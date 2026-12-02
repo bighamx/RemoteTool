@@ -47,6 +47,37 @@ class PhoneObservationTest {
         shadowOf(this).setLayer(id); shadowOf(this).setFocused(true)
         shadowOf(root).setAccessibilityWindowInfo(this)
     }
+    @Test fun disconnectAndCapabilityCallsDoNotWaitForTheObservationGate() {
+        engine.connectionSeen("reader", "Reader")
+        val gate = PhoneAccessibility::class.java.getDeclaredField("observationGate").apply { isAccessible = true }.get(service)!!
+        val held = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val observer = worker.submit { synchronized(gate) { held.countDown(); release.await() } }
+        try {
+            assertTrue(held.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            val callers = java.util.concurrent.Executors.newSingleThreadExecutor()
+            try {
+                callers.submit {
+                    engine.disconnect("reader")
+                    assertFalse(engine.invoke("phone_get_capabilities", JSONObject(), "parallel-caps", agentId = "other").getBoolean("isError"))
+                }.get(2, java.util.concurrent.TimeUnit.SECONDS)
+            } finally { callers.shutdownNow() }
+        } finally { release.countDown(); observer.get(2, java.util.concurrent.TimeUnit.SECONDS); worker.shutdownNow() }
+    }
+    @Test fun actionSharesOnePreflightObservationAndStillCollectsAFreshPostcondition() {
+        engine.invoke("phone_begin_ui", JSONObject(), "shared-begin", agentId = "a")
+        val revision = service.observe(owner = "a").getLong("revision")
+        val result = engine.invoke("phone_tap", JSONObject()
+            .put("selector", JSONObject().put("text", "点击"))
+            .put("guard", JSONObject().put("package_name", "target.app"))
+            .put("wait_for", JSONObject().put("text", "点击").put("require_change", false).put("timeout_ms", 100)), "shared-observation", agentId = "a")
+        assertFalse(result.toString(), result.getBoolean("isError"))
+        val data = result.getJSONObject("structuredContent")
+        assertEquals(revision + 1, data.getJSONObject("state_before").getLong("revision"))
+        assertEquals(revision + 2, data.getJSONObject("state").getLong("revision"))
+        assertTrue(data.getBoolean("matched"))
+    }
     @Test fun applicationWindowWinsOverFocusedOverlayAndSystemNoise() {
         val overlay = node("Agent overlay").apply { packageName = "com.chuckiehelper.mobile" }
         shadowOf(service).setWindows(listOf(window(overlay, 9, AccessibilityWindowInfo.TYPE_SYSTEM), window))
@@ -268,7 +299,7 @@ class PhoneObservationTest {
         val args = JSONObject().put("selector", JSONObject().put("text", "点击")).put("guard", JSONObject().put("package_name", "wrong.app"))
         val failed = engine.invoke("phone_tap", args, "guard-failed", agentId = "a").getJSONObject("structuredContent")
         assertEquals("precondition_failed", failed.getString("code")); assertEquals("not_started", failed.getString("execution"))
-        val recorded = engine.status("guard-failed")
+        val recorded = engine.status("guard-failed", "a")
         assertEquals("completed", recorded.getString("state"))
         assertTrue(recorded.isNull("started_at")); assertFalse(recorded.isNull("finished_at"))
         val duplicate = node("点击", true)

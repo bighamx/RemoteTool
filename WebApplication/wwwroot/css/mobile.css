@@ -234,6 +234,7 @@
     body .mobile-composer-tools button{min-height:52px;border:0;background:transparent;font-size:16px}
     body .agent-workspace .agent-pane-head{order:0}
     body .agent-workspace .agent-profile-picker{order:1}
+    body .agent-workspace .agent-archive-switch{order:1}
     body .agent-workspace .agent-search{order:2}
     body .agent-workspace .agent-sessions>.agent-inline-error{order:3}
     body .agent-workspace .agent-session-list{order:4;flex:1}

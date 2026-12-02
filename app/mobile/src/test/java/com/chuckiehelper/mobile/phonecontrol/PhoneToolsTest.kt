@@ -168,16 +168,22 @@ class PhoneToolsTest {
     @Test fun standaloneHttpAuthenticatesAndExecutesWithoutWebConnection() {
         engine.settings.port = java.net.ServerSocket(0).use { it.localPort }
         val server = PhoneHttpServer(engine); server.start(3000, true)
+        var sessionId: String? = null
         fun request(path: String, auth: Boolean, body: String? = null): Pair<Int, String> {
             val conn = URL("http://127.0.0.1:${engine.settings.port}$path").openConnection() as HttpURLConnection
             conn.connectTimeout = 3000; conn.readTimeout = 5000
             if (auth) conn.setRequestProperty("Authorization", "Bearer ${engine.settings.token}")
+            sessionId?.let { conn.setRequestProperty("Mcp-Session-Id", it) }
             if (body != null) { conn.requestMethod = "POST"; conn.doOutput = true; conn.setRequestProperty("Content-Type", "application/json"); conn.setRequestProperty("Accept", "application/json, text/event-stream"); conn.outputStream.use { it.write(body.toByteArray()) } }
-            return try { val status = conn.responseCode; status to (if (status >= 400) conn.errorStream else conn.inputStream).bufferedReader().use { it.readText() } } finally { conn.disconnect() }
+            return try { val status = conn.responseCode; conn.getHeaderField("Mcp-Session-Id")?.let { sessionId = it }; status to (if (status >= 400) conn.errorStream else conn.inputStream).bufferedReader().use { it.readText() } } finally { conn.disconnect() }
         }
         try {
             assertEquals(401, request("/api/phone/v1/devices", false).first)
             assertEquals(200, request("/api/phone/v1/devices", true).first)
+            assertEquals(400, request("/mcp", true, """{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"phone_get_capabilities"}}""").first)
+            assertEquals(400, request("/api/phone/v1/invocations", true, "{}").first)
+            val initialized = request("/mcp", true, """{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}""")
+            assertEquals(initialized.second, 200, initialized.first)
             val result = request("/mcp", true, """{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"phone_get_capabilities","arguments":{}}}""")
             assertEquals(200, result.first)
             assertFalse(JSONObject(result.second).getJSONObject("result").getBoolean("isError"))
@@ -190,6 +196,20 @@ class PhoneToolsTest {
                 .put("request_id", "utf8-rest").put("arguments", JSONObject().put("message", chinese)).toString())
             assertEquals(chinese, JSONObject(unicodeRest.second).getJSONObject("structuredContent").getString("message"))
         } finally { server.stop() }
+    }
+    @Test fun sensitiveLiveOutputIsNotPersistedInTheReceipt() {
+        engine.settings.advanced = true
+        val file = java.io.File(context.filesDir, "private-audit-test.txt")
+        try {
+            file.writeText("private-file-output")
+            val result = engine.invoke("phone_files", JSONObject().put("action", "read").put("path", file.absolutePath), "private-read")
+            assertFalse(result.getBoolean("isError"))
+            assertTrue(result.getJSONObject("structuredContent").has("data_base64"))
+            val stored = engine.status("private-read", "direct").getJSONObject("result").getJSONObject("structuredContent")
+            assertTrue(stored.getBoolean("cached_payload_redacted"))
+            assertFalse(stored.has("data_base64"))
+            assertEquals("receipt_available", stored.getString("execution"))
+        } finally { file.delete() }
     }
     @Test fun exportAuthoritativeCatalogForAgentAdapters() {
         val catalog = PhoneToolCatalog.tools(true)

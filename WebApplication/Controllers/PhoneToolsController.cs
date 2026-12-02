@@ -85,7 +85,7 @@ public sealed class PhoneToolsController(PhoneGateway gateway, ILogger<PhoneTool
         } else if (Request.Headers["Mcp-Session-Id"].FirstOrDefault() is { Length: > 0 } sessionId) {
             client = gateway.McpSessions.Get(id, sessionId);
             if (client == null) return NotFound(new { code="session_not_found", message="Initialize a new MCP session; do not replay uncertain actions" });
-        }
+        } else return BadRequest(new { code="session_required", message="Initialize MCP and supply Mcp-Session-Id" });
         switch (method) {
             case "initialize": result = new JsonObject { ["protocolVersion"] = PhoneMcpProtocol.SelectVersion(p["protocolVersion"]?.GetValue<string>()), ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() }, ["serverInfo"] = new JsonObject { ["name"] = "remotetool-phone-relay", ["version"] = "1.2.0" },
                 ["instructions"] = PhoneMcpProtocol.Instructions,

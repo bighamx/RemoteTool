@@ -1,7 +1,7 @@
 ---
 name: android-phone-ui-automation
 description: 使用 RemoteTool 手机 MCP 操作 Android 应用，读取界面、点击、输入、滚动和验证结果。
-version: 3.1.5
+version: 3.1.6
 author: Hermes Agent
 license: MIT
 tags: [android, ui-automation, remote-tool, accessibility, mcp]
@@ -104,6 +104,10 @@ ui.type 默认选择唯一聚焦输入框，否则必须有唯一输入框；也
 核验失败时返回 verification_reason。只有观察被截断才补读到 600 节点；compact/text 共用无障碍数据，自绘气泡不可读时换成 mode=text 不能恢复缺失内容，应截图人工或视觉核验。补读失败仍保留 submitted 和原 operation_id，不将提交包装成可以重发的失败。
 
 ## 回执与收尾
+
+HTTP MCP 初始化后的所有请求必须带 Mcp-Session-Id。省略会话头返回 session_required，不能用无会话请求绕过 owner 隔离。直接 REST 调用及回执查询也必须携带初始化取得的会话头。
+
+Journal v4 为写操作/批次按 owner 保留最近 40 条，普通读取共享最近 40 条缓存；每 owner 写回执上限 8 MiB、总缓存上限 32 MiB，超出后保留不可重放的墓碑。敏感工具（输入、Shell、Android/Intent/Content/文件/通知接口）的实时结果正常返回，持久回执只保留执行元数据并带 cached_payload_redacted=true；不能用隐藏正文推断操作失败或重新执行。安装 APK 的 HTTP 客户端预算至少 130 秒，其他调用维持既有预算。
 
 delivery_unknown 或网络中断后，保留 operation_id，调用 phone_get_operation 查询，再结合当前状态决定下一步。不要创建新 ID 重发写操作。matched=false 表示后置条件未满足；不是动作一定未发生。
 

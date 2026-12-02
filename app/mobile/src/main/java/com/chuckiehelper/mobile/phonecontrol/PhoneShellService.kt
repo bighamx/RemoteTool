@@ -94,6 +94,7 @@ internal object PhoneProcesses {
 }
 
 class PhonePrivilege(private val context: Context, private val settings: PhoneSettings) {
+    @Volatile private var rootCheck: JSONObject? = null
     @Volatile private var shell: IPhoneShell? = null
     @Volatile private var bound = false
     private val args = Shizuku.UserServiceArgs(ComponentName(context, PhoneShellService::class.java))
@@ -107,6 +108,15 @@ class PhonePrivilege(private val context: Context, private val settings: PhoneSe
     @Synchronized fun close() { if (bound) runCatching { Shizuku.unbindUserService(args, connection, true) }; bound = false; shell = null }
     fun status() = JSONObject().put("shizuku", available()).put("shizuku_uid", runCatching { if (available()) Shizuku.getUid() else -1 }.getOrDefault(-1))
         .put("root_enabled", settings.root).put("user_service", shell != null)
+        .put("root_check", rootCheck?.let { JSONObject(it.toString()) } ?: JSONObject.NULL)
+    fun requestRoot(): Boolean {
+        val result = try { PhoneProcesses.run(listOf("su", "-c", "id"), 30_000) }
+        catch (error: Exception) { JSONObject().put("exit_code", -1).put("stderr", error.javaClass.simpleName) }
+        val granted = result.optInt("exit_code", -1) == 0 && result.optString("stdout").contains("uid=0")
+        rootCheck = JSONObject().put("granted", granted).put("checked_at", System.currentTimeMillis())
+            .put("message", if (granted) "最近检测通过 · UID 0" else "最近检测未获授权")
+        return granted
+    }
     fun screenshot(backend: String, maxEdge: Int = 1280, quality: Int = 65): ByteArray {
         if (backend != "root" && available()) {
             if (shell == null) execute(listOf("true"), "shizuku")

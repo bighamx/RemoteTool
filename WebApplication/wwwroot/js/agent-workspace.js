@@ -93,7 +93,7 @@
     let reasoningChunks = [];
     const readVersions = new Map();
     const app = Vue.createApp({
-        data: () => ({ agent, profile, agentSetup:null,setupBusy:false,setupDetails:false,setupNotice:'',setupRefreshPending:false,profiles: [], profileError: '', sessionDetails: null, markdownReady: !!markdown, inspectorOpen: false, sessions: [], selected: null, selectedId: '', search: '', listError: '', error: '', loadingList: false, sessionStatusRefreshing: false, sessionStatusRefreshAt: 0, selectedStatusKnown: false, hasMore: false, nextCursor: null, offset: 0, sessionsOpen: isMobile()&&!requestedSession(), mobileViewport: isMobile(), mobileComposerOpen: false,
+        data: () => ({ agent, profile, agentSetup:null,setupBusy:false,setupDetails:false,setupNotice:'',setupRefreshPending:false,profiles: [], profileError: '', sessionDetails: null, markdownReady: !!markdown, inspectorOpen: false, sessions: [], selected: null, selectedId: '', search: '', listError: '', error: '', loadingList: false, showArchivedSessions: false, hermesArchivedSupported: false, sessionListEpoch: 0, sessionStatusRefreshing: false, sessionStatusRefreshAt: 0, selectedStatusKnown: false, hasMore: false, nextCursor: null, offset: 0, sessionsOpen: isMobile()&&!requestedSession(), mobileViewport: isMobile(), mobileComposerOpen: false,
             adminOpen:false,adminFiles:[],adminDoc:null,adminText:'',adminOriginal:'',adminPreview:false,adminMode:'files',adminBusy:false,adminError:'',adminConflict:false,adminGateway:{},adminUpdate:{},adminSettings:{},adminProvider:{},adminProviderDialog:false,adminEndpoints:[],adminProviders:[],adminShowDisabled:false,adminSettingsOriginal:'',adminProviderOriginal:'',adminLogText:'',adminLogKey:'',adminLogOffset:0,adminLogFollow:true,patches:[],patchPending:0,patchManifestPresent:true,patchBusy:false,patchError:'',patchConfirm:null,patchApplyLog:'',patchAgentOffer:null,patchAgentRunId:'',patchRestartHint:false,
             codexUsage:null,usageLoading:false,usageError:'',usageEpoch:0,showWorkspaceDialog:false,workspaces:{},workspaceUsages:{},workspaceLoading:false,workspaceError:'',workspaceEpoch:0,switchingWorkspace:'',usageTimer:null,
             messages: [], historyLoading: false, historyCacheState: '', historyLoadedEpoch: -1, historyFailedEpoch: -1, historyHasMore: false, oldestId: null, olderLoading: false, followLatest: true, showJumpToLatest: false, lastTimelineTop: 0, lastTimelineHeight: 0, scrollFrame: null, draft: '', attachments: [], sessionFiles: [], mediaSignature: '', filesRefreshAt: 0, fileDragDepth: 0, uploading: false, sending: false, pending: null, delivered: [], schedules: [], schedulesLoading: false, schedulesError: '', showScheduleHistory: false, showSchedule: false, scheduleText: '', scheduleAt: '', scheduleError: '', scheduleBusy: false, scheduleSession: '', scheduleClientKey: '', scheduleRequest: null,
@@ -802,12 +802,24 @@
                 const status=typeof item.status==='object'?item.status?.type:item.status;
                 return status==='active'||status==='running'||status==='waiting';
             },
+            sessionListPath(offset=0) {
+                const route=this.agent==='hermes'&&this.showArchivedSessions?`${base}/sessions/archived`:`${base}/sessions`;
+                return offset>0?`${route}?offset=${offset}`:route;
+            },
+            async toggleArchivedSessions(value) {
+                if(this.loadingList)return;
+                this.showArchivedSessions=value;
+                this.sessionListEpoch++;
+                await this.refreshSessions();
+            },
             async refreshSessionStatuses() {
-                if (this.loadingList||this.sessionStatusRefreshing) return;
+                if (this.loadingList||this.sessionStatusRefreshing||this.showArchivedSessions) return;
                 this.sessionStatusRefreshing=true; this.sessionStatusRefreshAt=Date.now();
                 try {
-                    const result=await api.get(`${base}/sessions`);
-                    const fresh=(result.data||[]).filter(row=>row?.id&&(this.agent!=='hermes'||row.source!=='cron'));
+                    const listEpoch=this.sessionListEpoch;
+                    const result=await api.get(this.sessionListPath());
+                    if(listEpoch!==this.sessionListEpoch)return;
+                    const fresh=(result.data||[]).filter(row=>row?.id);
                     const updates=new Map(fresh.map(row=>[String(row.id),row]));
                     const existing=new Set(this.sessions.map(row=>String(row.id)));
                     for (const row of this.sessions) {
@@ -815,19 +827,22 @@
                         const status=row.status;Object.assign(row,update);
                         if(row.id===this.selectedId&&this.selectedStatusKnown)row.status=status;
                     }
-                    if(this.agent==='hermes')this.sessions=this.sessions.filter(row=>row.source!=='cron'&&(result.has_more!==false||updates.has(String(row.id))));
+                    if(this.agent==='hermes')this.sessions=this.sessions.filter(row=>result.has_more!==false||updates.has(String(row.id)));
                     this.sessions.unshift(...fresh.filter(row=>!existing.has(String(row.id))));
                     const selected=updates.get(String(this.selectedId));
                     if(selected&&this.selected)this.selected.title=selected.title;
-                    if(this.agent==='hermes')this.offset=this.sessions.length;
+
                 } catch (_) { /* Keep the last known status; the main list reports explicit refresh errors. */ }
                 finally { this.sessionStatusRefreshing=false; }
             },
             async refreshSessions(keepSelection=true) {
                 this.loadingList=true; this.listError='';
+                const listEpoch=++this.sessionListEpoch;
                 try {
-                    const result=await api.get(`${base}/sessions`);
-                    this.sessions=result.data||[]; this.offset=this.sessions.length; this.nextCursor=result.next_cursor||null; this.hasMore=!!result.has_more; this.sessionStatusRefreshAt=Date.now();
+                    const result=await api.get(this.sessionListPath());
+                    if(listEpoch!==this.sessionListEpoch)return;
+                    this.sessions=result.data||[]; this.offset=Number(result.offset||0)+Number(result.limit||this.sessions.length); this.nextCursor=result.next_cursor||null; this.hasMore=!!result.has_more; this.sessionStatusRefreshAt=Date.now();
+                    if(this.showArchivedSessions)return;
                     const fromUrl=window.RemoteToolWorkspace
                         ? (location.hash.startsWith(`#/${agent}?`) ? new URLSearchParams(location.hash.split('?')[1]||'').get('session') : null)
                         : new URLSearchParams(location.search).get('session');
@@ -850,7 +865,7 @@
                             } else throw error;
                         }
                         if(epoch!==this.epoch)return;
-                        if(selected) this.sessions.unshift(selected);
+                        if(selected && !(this.agent==='hermes' && selected.archived)) this.sessions.unshift(selected);
                     }
                     selected=selected||this.sessions[0];
                     if (selected && selected.id!==this.selectedId) await this.select(selected);
@@ -885,7 +900,7 @@
             },
             contextPct(item) { const tokens=Number(item.context_used||0); const limit=Number(item.context_window||0); return limit>0?Math.min(100,Math.max(0,Math.round(tokens/limit*100))):0; },
             contextBarTitle(item) { const pct=this.contextPct(item); return pct>0?`${this.contextTokens(Number(item.context_used||0))} / ${this.contextTokens(Number(item.context_window||0))} tokens · ${pct}%`:''; },
-            async moreSessions() { if (this.loadingList||!this.hasMore) return; this.loadingList=true; try { const query=this.agent==='codex'?`cursor=${api.id(this.nextCursor||'')}`:`offset=${this.offset}`; const result=await api.get(`${base}/sessions?${query}`); const ids=new Set(this.sessions.map(x=>x.id)); this.sessions.push(...(result.data||[]).filter(x=>!ids.has(x.id))); this.offset+=result.data?.length||0; this.nextCursor=result.next_cursor||null; this.hasMore=!!result.has_more; } catch(e) { this.listError=e.message; } finally { this.loadingList=false; } },
+            async moreSessions() { if (this.loadingList||!this.hasMore) return; this.loadingList=true; try { const query=this.agent==='codex'?`cursor=${api.id(this.nextCursor||'')}`:`offset=${this.offset}`; const result=await api.get(this.agent==='hermes'?this.sessionListPath(this.offset):`${base}/sessions?${query}`); const ids=new Set(this.sessions.map(x=>x.id)); this.sessions.push(...(result.data||[]).filter(x=>!ids.has(x.id))); this.offset+=Number(result.limit||result.data?.length||0); this.nextCursor=result.next_cursor||null; this.hasMore=!!result.has_more; } catch(e) { this.listError=e.message; } finally { this.loadingList=false; } },
             async select(item) {
                 if (agent === 'hermes' && this.selectedId) {
                     localStorage.setItem(draftKey(this.selectedId), this.draft);
@@ -1018,7 +1033,7 @@
                     try {
                         const row=this.sessions.find(row=>row.id===id)||await this.readSession(id);
                         if(!current())return;
-                        if(!this.sessions.some(row=>row.id===id))this.sessions.unshift(row);
+                        if(!this.showArchivedSessions&&!(this.agent==='hermes'&&row.archived)&&!this.sessions.some(row=>row.id===id))this.sessions.unshift(row);
                         this.search='';await this.select(row);
                     }catch(error){if(current())this.listError=error.message;}
                 }
@@ -1043,8 +1058,8 @@
             },
             async loadCapabilities() {
                 if(this.agent==='codex')return;
-                try{const result=await api.get(`${base}/capabilities`);if(this.agent==='claude')this.claudeProvidersSupported=result.features?.providers===true;else this.apiServer=result.api_server||null;}
-                catch{if(this.agent==='claude')this.claudeProvidersSupported=false;else this.apiServer=null;}
+                try{const result=await api.get(`${base}/capabilities`);if(this.agent==='claude')this.claudeProvidersSupported=result.features?.providers===true;else{this.apiServer=result.api_server||null;this.hermesArchivedSupported=result.chuckie_features?.archived_sessions===true;}}
+                catch{if(this.agent==='claude')this.claudeProvidersSupported=false;else{this.apiServer=null;this.hermesArchivedSupported=false;}}
             },
             async enableApiServer(restart=false) {if(this.agent!=='hermes'||this.enablingApiServer)return;
                 if(restart&&!confirm('将修改本机 Hermes 的 .env 并重启 Hermes 网关。正在运行的 Hermes 会话会被中断。继续？'))return;

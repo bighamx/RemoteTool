@@ -1,0 +1,54 @@
+.cu-page { max-width:1280px; margin:auto; padding:24px; color:var(--text-primary); }
+.cu-head,.cu-axis-toolbar { display:flex; align-items:center; gap:12px; justify-content:space-between; flex-wrap:wrap; }
+.cu-page h1 { font-size:26px; margin:10px 0; }
+.cu-page h2 { font-size:18px; margin:0 0 12px; }
+.cu-page h3 { font-size:16px; }
+.cu-page small { display:block; color:var(--text-muted); font-size:12px; }
+.cu-page button { font:inherit; color:var(--text-primary); background:var(--bg-secondary); border:1px solid var(--border-color); border-radius:10px; padding:8px 12px; cursor:pointer; }
+.cu-page button:focus-visible { outline:2px solid var(--accent-primary); outline-offset:2px; }
+.cu-page button:disabled { opacity:.6; cursor:wait; }
+.cu-filters { display:flex; gap:8px; margin:16px 0; flex-wrap:wrap; }
+.cu-page .active { background:color-mix(in srgb,var(--accent-primary) 18%,var(--bg-secondary)); border-color:var(--accent-primary); box-shadow:inset 0 0 0 1px var(--accent-primary); }
+.cu-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px; }
+.cu-cards article,.cu-axis-panel,.cu-expiries { background:var(--bg-secondary); border:1px solid var(--border-color); border-radius:18px; padding:20px; margin-bottom:18px; }
+.cu-cards strong { font-size:30px; color:var(--accent-primary); }
+.cu-cards p { margin:8px 0; font-size:13px; }
+.cu-cards progress { display:block; width:100%; height:7px; margin:10px 0; accent-color:var(--accent-primary); }
+.cu-page .reset { color:var(--accent-primary); }
+.cu-page .expiry { color:#8c6000; }
+html[data-theme="dark"] .cu-page .expiry { color:#ffc66b; }
+.cu-page .cu-event { display:flex; width:100%; gap:12px; align-items:center; text-align:left; padding:12px; margin-top:8px; }
+.cu-event>span:nth-child(2) { flex:1; min-width:0; overflow-wrap:anywhere; }
+.cu-event>span:last-child { font-size:12px; }
+.cu-legend { font-size:12px; line-height:1.8; margin-bottom:0; }
+.cu-page [role=alert] { color:var(--accent-danger,#b34c4c); }
+.cu-axis-toolbar .cu-filters { margin-top:0; }
+.cu-axis-scroll { overflow-x:auto; margin-top:20px; padding-bottom:10px; }
+.cu-axis { min-width:840px; padding:0 12px; }
+.cu-axis-ticks { height:28px; position:relative; margin-top:5px; }
+.cu-axis-ticks>span { position:absolute; font-size:11px; color:var(--text-muted); white-space:nowrap; }
+.cu-axis-lane { padding-top:12px; padding-bottom:16px; border-top:1px solid var(--border-color); }
+.cu-axis-lane>strong { font-size:13px; }
+.cu-axis-track { position:relative; height:88px; margin:6px 0; }
+.cu-axis-gridline { position:absolute; top:0; bottom:0; width:1px; background:var(--border-color); opacity:.5; }
+.cu-page .cu-window-bar { position:absolute; top:35px; height:30px; padding:3px 6px; border:1px solid var(--accent-primary); border-radius:5px; background:color-mix(in srgb,var(--accent-primary) 17%,var(--bg-secondary)); font-size:11px; text-align:left; overflow:hidden; white-space:nowrap; }
+.cu-page .cu-window-bar.estimated { background:transparent; border:1px dashed var(--text-muted); color:var(--text-muted); }
+.cu-page .cu-window-bar.ended { background:var(--bg-tertiary); border-color:var(--text-muted); color:var(--text-muted); }
+.cu-page .cu-axis-marker { position:absolute; transform:translateX(-50%); padding:0; width:24px; height:26px; border:0; background:transparent; font-size:18px; }
+.cu-now-line { position:absolute; top:0; bottom:0; width:1px; background:var(--text-primary); pointer-events:none; }
+.cu-now-line small { position:absolute; bottom:0; left:3px; white-space:nowrap; }
+@media(max-width:760px) {
+    .cu-page { padding:12px; }
+    .cu-head h1 { font-size:21px; }
+    .cu-cards { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+    .cu-cards article { padding:12px; }
+    .cu-cards h2 { font-size:13px; overflow-wrap:anywhere; }
+    .cu-cards strong { font-size:24px; }
+    .cu-cards p { font-size:11px; }
+    .cu-page .cu-event { font-size:12px; flex-wrap:wrap; }
+    .cu-expiries,.cu-axis-panel { padding:12px; }
+}
+
+.cu-quota-summary { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+.cu-quota-summary strong { font-size:25px; }
+@media(max-width:760px) { .cu-quota-summary { grid-template-columns:1fr; gap:8px; } .cu-quota-summary strong { font-size:20px; } }

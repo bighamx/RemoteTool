@@ -28,7 +28,7 @@ public sealed class HermesController(HermesBridge bridge, HermesManagement manag
             if (upstream.IsSuccessStatusCode) result = System.Text.Json.Nodes.JsonNode.Parse(await upstream.Content.ReadAsStringAsync(ct))!.AsObject();
             else result["channel"] = false;
         } catch (Exception error) when (error is HermesSetupRequired or InvalidOperationException or HttpRequestException or IOException) { result["channel"] = false; }
-        result["chuckie_features"] = new System.Text.Json.Nodes.JsonObject { ["attachment_steering"] = true, ["external_session_activity"] = true, ["message_actions"] = true };
+        result["chuckie_features"] = new System.Text.Json.Nodes.JsonObject { ["attachment_steering"] = true, ["external_session_activity"] = true, ["message_actions"] = true, ["archived_sessions"] = true };
         // The loopback API Server is a separate switch in the user's .env and can be off
         // while the channel is reachable. Surface it so clients can prompt instead of
         // silently losing the ability to address runs owned by other clients.
@@ -270,6 +270,17 @@ public sealed class HermesController(HermesBridge bridge, HermesManagement manag
     private async Task<(long Tokens,long Limit)> ContextUsageAsync(string id, string provider, string model, CancellationToken ct) {
         var raw = await management.Invoke("session_context", JsonSerializer.SerializeToElement(new { session_id = id }), ct);
         return WindowFrom(JsonNode.Parse(raw.GetRawText())!, provider, model);
+    }
+    [HttpGet("sessions/archived")]
+    public async Task<IActionResult> ArchivedSessions([FromQuery] int offset = 0, [FromQuery] string query = "", CancellationToken ct = default) {
+        query = query?.Trim() ?? "";
+        if (offset < 0 || offset > 1_000_000 || query.Length > 500) return BadRequest(new { message = "分页参数无效" });
+        Response.Headers.CacheControl = "no-store";
+        try { return Ok(await management.Invoke("session_archive_list", JsonSerializer.SerializeToElement(new { offset, query }), ct)); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception error) when (error is InvalidOperationException or IOException) {
+            return StatusCode(503, new { message = "无法读取归档会话，请稍后重试" });
+        }
     }
     [HttpGet("sessions")] public async Task<IActionResult> Sessions([FromQuery] int offset = 0, CancellationToken ct = default) {
         Response.Headers.CacheControl = "no-store";

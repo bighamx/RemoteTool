@@ -52,6 +52,15 @@ class PhoneConnectionLogTest {
         assertTrue(result.getString("output").contains("已截断"))
         assertEquals(500_000, source.getJSONObject("nested").getString("data_base64").length)
     }
+    @Test fun freeFormInputAndShellContentsAreNotLogged() {
+        PhoneConnectionLog(context).use { store ->
+            val id = store.begin("owner", "Agent", "sensitive", "phone_shell", JSONObject().put("command", "private-command"))
+            store.finish(id, JSONObject().put("structuredContent", JSONObject().put("stdout", "private-output").put("text", "private-password").put("exit_code", 0)))
+            val saved = store.call(id).toString()
+            assertFalse(saved.contains("private-command")); assertFalse(saved.contains("private-output")); assertFalse(saved.contains("private-password"))
+            assertTrue(saved.contains("exit_code"))
+        }
+    }
     @Test fun rejectedOldSessionIsExplicitWhileNewClientCanContinue() {
         context.getSharedPreferences("phone-tools", 0).edit().clear().commit()
         val engine = PhoneEngine(context); engine.settings.enabled = true

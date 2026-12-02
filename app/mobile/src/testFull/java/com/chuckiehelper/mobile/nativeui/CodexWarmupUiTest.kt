@@ -86,6 +86,16 @@ class CodexWarmupUiTest {
             compose.onNodeWithText("三方 Provider").assertIsDisplayed()
             compose.onNodeWithText("登录其他工作空间").assertIsDisplayed()
             compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).assertCountEquals(0)
+            HermesModel::class.java.getDeclaredField("api").apply { isAccessible = true }.set(model, NativeApi("http://127.0.0.1:9"))
+            compose.onNodeWithText("用量图表").performClick()
+            compose.onNodeWithText("Codex 用量").assertIsDisplayed()
+            val snapshot = obj("rateLimits" to obj("primary" to obj("windowDurationMins" to 300, "usedPercent" to 35, "resetsAt" to 18000),
+                "secondary" to obj("windowDurationMins" to 10080, "usedPercent" to 100, "resetsAt" to 604800)))
+            org.junit.Assert.assertEquals(65.0, codexAxisWindow(snapshot, false)!!.remaining!!, 0.0)
+            org.junit.Assert.assertEquals(604800L, codexAxisWindow(snapshot, true)!!.duration)
+            org.junit.Assert.assertEquals(0.0, codexAxisWindow(snapshot, true)!!.remaining!!, 0.0)
+            org.junit.Assert.assertNull(codexAxisWindow(org.json.JSONObject(), true))
+            compose.onNodeWithText("返回").performClick()
             compose.onNodeWithContentDescription("工作空间操作").performClick()
             compose.onNodeWithText("同步电脑当前登录").assertIsDisplayed()
         } finally {

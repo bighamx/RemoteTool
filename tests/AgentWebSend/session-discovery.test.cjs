@@ -58,3 +58,65 @@ test('session ID remains searchable when the desktop name differs from the origi
     const {state,options}=createHarness([]);state.sessions=[{id:'wanted-id',title:'优化web'},{id:'other'}];state.search='wanted-id';
     assert.equal(options.computed.filteredSessions.call(state)[0].title,'优化web');
 });
+
+test('Hermes native cron-sourced conversations survive repeated automatic refreshes',async()=>{
+ const {state,api}=createHarness([],'hermes');
+ const id='local-a400087420900f69624f9178c4acb6b420f119a53215200b8ef793d75ceda71d';
+ const native={id,source:'cron',status:'running',title:'local session'};
+ state.sessions=[native];state.selectedId=id;state.selected={...native};state.draft='draft';
+ api.get=async()=>({data:[{...native}],has_more:false});
+ await state.refreshSessionStatuses();await state.refreshSessionStatuses();
+ assert.equal(state.sessions.length,1);assert.equal(state.sessions[0].id,id);assert.equal(state.sessions[0].status,'running');assert.equal(state.selectedId,id);assert.equal(state.draft,'draft');
+ state.sessions=[];
+ await state.refreshSessionStatuses();assert.equal(state.sessions[0].id,id);
+});
+
+test('Hermes archive view paginates independently without replacing the active conversation',async()=>{
+ const {state,api}=createHarness([],'hermes');state.selectedId='active';state.selected={id:'active'};state.draft='keep';
+ const calls=[];api.get=async path=>{calls.push(path);return path.includes('offset=50')?{data:[{id:'old-2',archived:true}],has_more:false,offset:50,limit:50}:{data:[{id:'old-1',archived:true}],has_more:true,offset:0,limit:50};};
+ await state.toggleArchivedSessions(true);
+ assert.equal(state.sessions[0].id,'old-1');assert.equal(state.selectedId,'active');assert.equal(state.draft,'keep');assert.equal(state.offset,50);
+ await state.refreshSessionStatuses();assert.equal(calls.length,1,'live polling must not overwrite the archive view');
+ await state.moreSessions();assert.ok(calls[1].includes('/sessions/archived?offset=50'));assert.equal(state.sessions.length,2);assert.equal(state.hasMore,false);
+});
+
+test('an in-flight live poll cannot replace a newly selected archive view',async()=>{
+ const {state,api}=createHarness([],'hermes');let finish;
+ api.get=()=>new Promise(resolve=>finish=resolve);
+ const pending=state.refreshSessionStatuses();
+ api.get=async()=>({data:[{id:'archived',archived:true}],has_more:false,offset:0,limit:50});
+ await state.toggleArchivedSessions(true);
+ finish({data:[{id:'live'}],has_more:false});await pending;
+ assert.equal(state.sessions.length,1);assert.equal(state.sessions[0].id,'archived');
+});
+
+test('linked active-session hydration stays out of the archive list',async()=>{
+ const {state,api,context}=createHarness([],'hermes');
+ context.window.RemoteToolWorkspace={};context.location.hash='#/hermes?session=active';
+ state.showArchivedSessions=true;state.sessions=[{id:'archived',archived:true}];state.selectedId='';
+ api.get=async()=>({session:{id:'active'}});state.select=async row=>{state.selectedId=row.id;};
+ await state.onWorkspaceRouteChange();
+ assert.equal(state.sessions.length,1);assert.equal(state.sessions[0].id,'archived');assert.equal(state.selectedId,'active');
+});
+
+test('render input guards tolerate missing model and draft fields',()=>{
+ const {state}=createHarness([],'hermes');
+ for(const value of [undefined,null,{},false,'','   '])assert.equal(state.hasInput(value),false);
+ assert.equal(state.hasInput('valid model'),true);
+});
+
+test('Hermes archive entry follows the connected server capability',async()=>{
+ const {state,api}=createHarness([],'hermes');
+ api.get=async()=>({chuckie_features:{archived_sessions:true}});
+ await state.loadCapabilities();assert.equal(state.hermesArchivedSupported,true);
+ api.get=async()=>({chuckie_features:{}});
+ await state.loadCapabilities();assert.equal(state.hermesArchivedSupported,false);
+});
+
+test('returning to current sessions keeps an archived conversation open without adding it to the list',async()=>{
+ const {state,api}=createHarness([],'hermes');
+ state.showArchivedSessions=true;state.selectedId='archived';state.selected={id:'archived',archived:true};
+ api.get=async path=>path.endsWith('/sessions')?{data:[{id:'current'}],has_more:false}:{session:{id:'archived',archived:true}};
+ await state.toggleArchivedSessions(false);
+ assert.equal(state.sessions.length,1);assert.equal(state.sessions[0].id,'current');assert.equal(state.selectedId,'archived');
+});

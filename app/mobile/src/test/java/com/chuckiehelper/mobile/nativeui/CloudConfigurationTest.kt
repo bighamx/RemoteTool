@@ -174,6 +174,7 @@ class CloudConfigurationTest {
         context.getSharedPreferences("MainActivity", 0).edit().putString("devices", JSONArray(listOf(device(id, "https://device.example"))).toString()).commit()
         PhoneSettings(context).apply {
             direct = false; advanced = true; root = true; shizuku = false
+            autoRestore = true; accessibilityWanted = true
             port = 18792; address = "192.0.2.8"; connectionTab = "web"
             setRelayEnabled("https://device.example", true)
         }
@@ -204,6 +205,7 @@ class CloudConfigurationTest {
         configuration.apply(exported)
         PhoneSettings(context).apply {
             assertFalse(enabled); assertFalse(direct); assertTrue(advanced); assertTrue(root); assertFalse(shizuku)
+            assertTrue(autoRestore); assertTrue(accessibilityWanted)
             assertEquals(18792, port); assertEquals("192.0.2.8", address); assertEquals("web", connectionTab)
             assertTrue(relayEnabled("https://device.example")); assertFalse(relayEnabled("https://other.example"))
         }

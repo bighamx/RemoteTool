@@ -196,7 +196,7 @@ def main(argv=None):
     sub.add_parser("tools")
     observe = sub.add_parser("observe"); observe.add_argument("--screenshot", action="store_true")
     observe.add_argument("--backend", choices=("auto", "accessibility", "uiautomator"), default="auto")
-    observe.add_argument("--mode", choices=("compact", "text", "raw"), default="compact")
+    observe.add_argument("--mode", dest="observe_mode", choices=("compact", "text", "raw"), default="compact")
     observe.add_argument("--include-unimportant", action=argparse.BooleanOptionalAction, default=True)
     call = sub.add_parser("call"); call.add_argument("tool"); call.add_argument("--args", default="{}"); call.add_argument("--args-file"); call.add_argument("--request-id")
     upload = sub.add_parser("upload"); upload.add_argument("path"); upload.add_argument("--name")
@@ -213,7 +213,7 @@ def main(argv=None):
         result = client.mcp({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     elif args.mode == "observe":
         result = client.call("phone_observe", {"screenshot": args.screenshot, "backend": args.backend,
-            "mode": args.mode, "include_unimportant": args.include_unimportant})
+            "mode": args.observe_mode, "include_unimportant": args.include_unimportant})
     elif args.mode == "call":
         result = client.call(args.tool, json.loads(Path(args.args_file).read_text(encoding="utf-8")) if args.args_file else json.loads(args.args), args.request_id)
     elif args.mode == "upload":

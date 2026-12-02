@@ -69,6 +69,7 @@ fun PhoneToolsScreen(api: PhoneWebApi?, close: () -> Unit) {
     var accessibilityBusy by remember { mutableStateOf(false) }
     var accessibilityStatus by remember { mutableStateOf("") }
     var rootBusy by remember { mutableStateOf(false) }
+    var backendStatus by remember { mutableStateOf(JSONObject()) }
     var webBusy by remember { mutableStateOf(false) }
     var address by remember { mutableStateOf(settings.address) }
     var connectionTab by remember(api?.base) { mutableStateOf(settings.connectionTab.takeIf { it == "direct" || it == "web" && api != null } ?: if (relay && !direct) "web" else "direct") }
@@ -115,10 +116,10 @@ fun PhoneToolsScreen(api: PhoneWebApi?, close: () -> Unit) {
             connectionCount = engine.connectionStates().size
             autoStatus = com.chuckiehelper.mobile.startup.PhoneAutoRestore.status
             if (running) { direct = settings.direct; relay = PhoneControlService.relayBase != null }
+            backendStatus = withContext(Dispatchers.IO) { engine.privilege.status() }
             delay(1000)
         }
     }
-    val backendStatus = remember(permissionEpoch, shizuku, enabled, relayStatus) { engine.privilege.status() }
     val runtimeGroups = buildList {
         add("相机与麦克风" to listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
         if (Build.VERSION.SDK_INT >= 33) add("通知" to listOf(Manifest.permission.POST_NOTIFICATIONS))
@@ -252,18 +253,17 @@ fun PhoneToolsScreen(api: PhoneWebApi?, close: () -> Unit) {
                     }, modifier = Modifier.padding(horizontal = 6.dp)) { Text("重试恢复") }
                 }
                 HorizontalDivider()
-                PhoneSettingRow("Shizuku", if (backendStatus.optBoolean("shizuku")) "已授权 · UID ${backendStatus.optInt("shizuku_uid")}" else "未就绪") {
+                PhoneSettingRow("Shizuku", if (!shizuku) "未启用" else if (backendStatus.optBoolean("shizuku")) "已授权 · UID ${backendStatus.optInt("shizuku_uid")} · ${if (backendStatus.optBoolean("user_service")) "执行服务已连接" else "执行服务待连接"}" else "未授权或服务未运行") {
                     TextButton(onClick = { runCatching { check(Shizuku.pingBinder()) { "请先启动 Shizuku" }; Shizuku.requestPermission(731) }.onFailure { notice(it.message ?: "授权失败") } }) { Text("授权") }
                     Switch(shizuku, { shizuku = it; settings.shizuku = it })
                 }
                 HorizontalDivider()
-                PhoneSettingRow("Root", if (root) "已启用" else "未启用") {
+                PhoneSettingRow("Root", if (!root) "未启用" else backendStatus.optJSONObject("root_check")?.optString("message") ?: "已启用 · 尚未检测授权") {
                     TextButton(enabled = !rootBusy, onClick = { scope.launch {
                         rootBusy = true
                         try {
-                            val value = withContext(Dispatchers.IO) { PhoneProcesses.run(listOf("su", "-c", "id"), 30000) }
-                            val granted = value.optInt("exit_code", -1) == 0 && value.optString("stdout").contains("uid=0")
-                            root = granted; settings.root = granted; notice(if (granted) "Root 已授权 · UID 0" else "Root 未授权：${value.optString("stderr")}")
+                            val granted = withContext(Dispatchers.IO) { engine.privilege.requestRoot() }
+                            root = granted; settings.root = granted; notice(if (granted) "Root 已授权 · UID 0" else "Root 未授权")
                         } catch (e: Exception) { notice("Root 不可用：${e.message}") }
                         finally { rootBusy = false }
                     } }) { Text(if (rootBusy) "请求中" else "授权") }

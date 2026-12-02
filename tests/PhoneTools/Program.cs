@@ -158,7 +158,7 @@ using var mcpClient = new HttpClient();
 mcpClient.DefaultRequestHeaders.Authorization = new("Bearer", external["token"]!.ToString());
 var mcpUrl = external["mcp_url"]!.ToString();
 var listResponse = await mcpClient.PostAsync(mcpUrl, new StringContent("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", Encoding.UTF8, "application/json"));
-Check(JsonNode.Parse(await listResponse.Content.ReadAsStringAsync())!["result"]!["tools"]!.AsArray().Count == 1, "external MCP tool filtering");
+Check((int)listResponse.StatusCode == 400, "MCP discovery requires a session");
 async Task<JsonNode> McpProbe(string method, string parameters = "{}") {
     var response = await mcpClient.PostAsync(mcpUrl, new StringContent("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"" + method + "\",\"params\":" + parameters + "}", Encoding.UTF8, "application/json"));
     response.EnsureSuccessStatusCode();
@@ -174,11 +174,10 @@ async Task<JsonNode> McpProbe(string method, string parameters = "{}") {
         "relay initialize exposes session reuse and recovery instructions");
     return envelope!;
 }
-await McpProbe("ping");
-// A tool reply is a websocket ordering barrier: all earlier presence frames have been consumed.
-await McpProbe("tools/call", "{\"name\":\"phone_observe\",\"arguments\":{}}");
 Check(!presenceEvents.Reader.TryRead(out _), "discovery and ping do not reactivate a disconnected agent");
 var initializedEnvelope = await McpProbe("initialize", "{\"clientInfo\":{\"name\":\"Codex\"}}");
+Check((await McpProbe("tools/list"))["result"]!["tools"]!.AsArray().Count == 1, "external MCP tool filtering");
+await McpProbe("ping");
 await McpProbe("tools/call", "{\"name\":\"phone_observe\",\"arguments\":{}}");
 Check(presenceEvents.Reader.TryRead(out var connectedAgent) && connectedAgent == external["id"] + ":" + mcpClient.DefaultRequestHeaders.GetValues("Mcp-Session-Id").Single(), "initialize creates an isolated client identity");
 var originalTransportId = mcpClient.DefaultRequestHeaders.GetValues("Mcp-Session-Id").Single();
@@ -293,6 +292,8 @@ await responder;
 for (var i=0; i<100 && gateway.Devices().Count>0; i++) await Task.Delay(10);
 using var offlineClient = new HttpClient(); offlineClient.DefaultRequestHeaders.Authorization = new("Bearer", offlineBinding["token"]!.ToString());
 var offlineUrl = webRoot + "/api/phone/v1/bound/" + offlineBinding["id"] + "/mcp";
+using (var startOffline = await offlineClient.PostAsync(offlineUrl, new StringContent("""{"jsonrpc":"2.0","id":0,"method":"initialize"}""", Encoding.UTF8, "application/json")))
+    offlineClient.DefaultRequestHeaders.Add("Mcp-Session-Id", startOffline.Headers.GetValues("Mcp-Session-Id").Single());
 var offlineList = await offlineClient.PostAsync(offlineUrl, new StringContent("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\"}", Encoding.UTF8, "application/json"));
 var offlineText = await offlineList.Content.ReadAsStringAsync();
 var offlineError = JsonNode.Parse(offlineText)!;

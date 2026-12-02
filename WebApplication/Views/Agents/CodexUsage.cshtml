@@ -1,0 +1,50 @@
+@{ Layout = "_Layout"; }
+@section Styles { <link rel="stylesheet" href="~/css/codex-usage.css" asp-append-version="true" /> }
+@section Scripts { <script src="~/js/web-api.js" asp-append-version="true"></script><script src="~/js/codex-usage.js" asp-append-version="true"></script> }
+<div id="codex-usage-app" class="cu-page" v-cloak>
+<header class="cu-head"><div><a href="/#/codex">‹ 返回 Codex</a><h1>Codex 用量规划</h1><small>{{lastLoaded ? time(lastLoaded) : '尚未加载'}} · {{timezone}}</small></div><button @@click="refresh" :disabled="loading">{{loading?'正在刷新…':'刷新'}}</button></header>
+<p v-if="error" role="alert">{{error}}</p>
+<nav class="cu-filters"><button @@click="filter=''" :class="{active:!filter}">全部空间</button><button v-for="row in rows" :key="row.id" @@click="filter=row.id" :class="{active:filter===row.id}">{{row.name}}</button></nav>
+<section class="cu-cards">
+    <article v-for="row in visibleRows" :key="row.id">
+        <h2>{{row.name}} · {{row.plan}}</h2>
+        <div class="cu-quota-summary">
+            <div v-for="entry in [{key:'fiveHour',name:'5 小时'},{key:'weekly',name:'每周'}]" :key="entry.key">
+                <small>{{entry.name}}</small><strong>{{remainingText(row,entry.key)}}</strong><small>剩余额度</small>
+                <progress v-if="row.windows[entry.key].remaining!==null" max="100" :value="row.windows[entry.key].remaining"></progress>
+                <small>重置 {{time(row.windows[entry.key].end)}}</small>
+            </div>
+        </div>
+        <p>有效卡 {{countText(row.available)}} · 当前可用 {{countText(row.applicable)}}</p>
+        <p v-if="row.loading">正在读取…</p><p v-if="row.error" role="alert">{{row.error}}{{row.stale?' · 显示上次数据':''}}</p>
+    </article>
+</section>
+<section class="cu-axis-panel">
+    <header class="cu-axis-toolbar">
+        <div class="cu-filters"><button :class="{active:period==='fiveHour'}" @@click="choosePeriod('fiveHour')">5 小时</button><button :class="{active:period==='weekly'}" @@click="choosePeriod('weekly')">每周</button></div>
+        <div><button @@click="moveRange(-1)" aria-label="上个时间段">‹</button><button @@click="goToday">本期</button><button @@click="moveRange(1)" aria-label="下个时间段">›</button></div>
+    </header>
+    <small>{{time(axis.start)}} — {{time(axis.end)}} · {{timezone}}</small>
+    <div class="cu-axis-scroll">
+        <div class="cu-axis">
+            <div class="cu-axis-ticks"><span v-for="tick in axis.ticks" :key="tick.at" :style="{left:(tick.at-axis.start)/(axis.end-axis.start)*100+'%'}">{{tick.label}}</span></div>
+            <section class="cu-axis-lane" v-for="row in timelineRows" :key="row.id">
+                <strong>{{row.name}}</strong>
+                <div class="cu-axis-track">
+                    <i v-for="tick in axis.ticks" :key="tick.at" class="cu-axis-gridline" :style="{left:(tick.at-axis.start)/(axis.end-axis.start)*100+'%'}"></i>
+                    <button v-for="segment in row.segments" :key="segment.start" class="cu-window-bar" :class="{estimated:segment.estimated,ended:segment.ended}" :style="{left:segment.left+'%',width:segment.width+'%'}" @@click="segmentDetail(row,segment)">
+                        {{segment.estimated?'后续窗口（推算）':segment.ended?'已结束，待刷新':'剩余 '+(row.window.remaining===null?'未知':row.window.remaining+'%')}}
+                    </button>
+                    <button v-for="(event,index) in row.markers" :key="event.key" class="cu-axis-marker expiry" :style="{left:event.position+'%',top:(index%2)*14+'px'}" :title="time(event.at)+' · '+event.workspaceName+' · 重置卡到期'" @@click="openDetail(event)">◆</button>
+                    <div v-if="axis.nowPosition>=0 &amp;&amp; axis.nowPosition&lt;=100" class="cu-now-line" :style="{left:axis.nowPosition+'%'}"><small>现在</small></div>
+                </div>
+                <small v-if="row.window?.end">当前窗口 {{time(row.window.end-row.window.duration)}} — {{time(row.window.end)}}</small>
+                <small v-else>配额窗口时间未知，请刷新用量</small>
+            </section>
+        </div>
+    </div>
+    <p class="cu-legend"><span class="reset">▰ 当前窗口</span>　<span>▱ 后续窗口（推算）</span>　<span class="expiry">◆ 重置卡到期</span>　<span>│ 当前时间</span></p>
+</section>
+<section class="cu-expiries"><h2>全部重置卡 · 按到期时间</h2><p v-if="!creditRows.length">暂无可显示的有效重置卡</p><button v-for="event in creditRows" :key="event.key" class="cu-event" @@click="openDetail(event)"><span class="expiry">◆</span><span>{{event.workspaceName}}<small>{{time(event.at)}} · {{countdown(event.at)}}</small></span><span>{{currentState(event.workspaceId)}}</span></button><p v-for="row in visibleRows.filter(r=>!r.knownCredits)" :key="row.id">{{row.name}}的到期详情尚未获取</p></section>
+<modal :model-value="!!detail" title="事件详情" @@on-cancel="detail=null" :footer-hide="true"><template v-if="detail"><h3>{{detail.workspaceName}} · {{eventLabel(detail)}}</h3><p>{{time(detail.at)}} · {{timezone}}</p><p v-if="detail.startAt">窗口开始 {{time(detail.startAt)}}</p><p v-if="detail.estimated">按当前窗口长度推算，实际重置时间以服务端更新为准。</p><p>{{countdown(detail.at)}}</p><template v-if="detail.kind==='expiry'"><p>{{detail.title || 'Codex 额度重置'}}</p><p>{{currentState(detail.workspaceId)}}（当前状态）</p></template><p v-if="detail.stale">数据待刷新</p><button @@click="detail=null">关闭</button></template></modal>
+</div>

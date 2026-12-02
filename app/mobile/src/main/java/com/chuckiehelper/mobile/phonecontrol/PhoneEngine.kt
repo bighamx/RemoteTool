@@ -35,9 +35,10 @@ class PhoneEngine(val context: Context) {
     fun disconnect(owner: String, byUser: Boolean = false) {
         synchronized(connectionGate) {
         connectionLog.disconnect(owner, if (byUser) "user_disconnected" else "agent_disconnected", byUser)
-        agentUi.disconnected(owner); PhoneAccessibility.current?.clearSnapshots(owner)
+        agentUi.disconnected(owner)
         declaredNames.remove(owner)
         }
+        PhoneAccessibility.current?.clearSnapshots(owner)
     }
     fun webDisconnected() { connectionLog.disconnectAll("relay_disconnected", "web:"); declaredNames.keys.removeAll { it.startsWith("web:") }; agentUi.webDisconnected() }
     internal fun connectionStates() = agentUi.connectionStates()
@@ -57,7 +58,7 @@ class PhoneEngine(val context: Context) {
             .put("default_backend", "auto").put("include_unimportant_default", true)
             .put("uiautomator_node_actions", false).put("uiautomator_requires", "authorized Shizuku or root"))
         .apply { val screen = PhoneScreen.info(context); screen.keys().forEach { put(it, screen.get(it)) } }
-    fun status(id: String) = journal.status(id)
+    fun status(id: String, owner: String) = journal.status(id, owner)
     fun invoke(name: String, arguments: JSONObject, requestId: String, allowAdvanced: Boolean = true,
         deadline: Long = System.currentTimeMillis() + PhoneToolPolicy.timeoutMs(name, arguments), agentId: String = "direct", agentName: String = "Agent", auditId: String? = null, queueMs: Long = 0): JSONObject {
         val effectiveName = declaredNames[agentId] ?: agentName
@@ -141,7 +142,7 @@ class PhoneEngine(val context: Context) {
             if (operationLock != null && !operationLock.tryLock()) fail("device_busy", "手机正在执行其他操作，请稍后重试")
             try {
                 if (!settings.enabled || deadline < System.currentTimeMillis()) fail("timeout", "请求已过期或控制已停止")
-                journal.claim(requestId, digest, agentId)?.let { return it }
+                journal.claim(requestId, digest, agentId, name !in receiptReads)?.let { return it }
                 connectionSeen(agentId, agentName)
                 val epoch = generation
                 val hasIndicator = agentUi.toolStarted(agentId, name, explanation, requestId)
@@ -152,9 +153,12 @@ class PhoneEngine(val context: Context) {
                     if (ui && name != "phone_wait") agentUi.requireUi(agentId)
                     if (name in setOf("phone_tap", "phone_input_text", "phone_ui_action") && operationArguments.optString("node_id").matches(Regex("p[0-9]+")))
                         fail("read_only_backend", "UiAutomation 节点只读，请用 backend=accessibility 重新观察后操作")
-                    checkGuard(operationArguments, agentId)
-                    val resolved = if (name in setOf("phone_tap", "phone_input_text")) resolveSelector(operationArguments, agentId) else operationArguments
-                    val before = if (name in PhoneExecution.actions && resolved.has("wait_for")) observe(agentId) else null
+                    // Reuse one pre-action observation for guard, selector and wait baseline.
+                    val needsState = operationArguments.has("guard") || name in setOf("phone_tap", "phone_input_text") && operationArguments.has("selector") || name in PhoneExecution.actions && operationArguments.has("wait_for")
+                    val initial = if (needsState) observe(agentId) else null
+                    checkGuard(operationArguments, initial)
+                    val resolved = if (name in setOf("phone_tap", "phone_input_text")) resolveSelector(operationArguments, initial) else operationArguments
+                    val before = initial?.takeIf { name in PhoneExecution.actions && resolved.has("wait_for") }
                     PhoneOperationAdmission.begin(connectionGate,
                         {
                             connectionLog.requireOpen(agentId)
@@ -209,7 +213,7 @@ class PhoneEngine(val context: Context) {
                     result.getJSONArray("content").put(JSONObject().put("type", "image").put("mimeType", mime).put("data", image))
                 }
                 annotate(result, requestId, if (attempted) "receipt_available" else "not_started")
-                journal.finish(requestId, result)
+                journal.finish(requestId, if (name in sensitiveTools) privateReceipt(result) else result)
                 return result
             } finally { operationLock?.unlock() }
         } catch (error: Exception) { return errorResult(error) }
@@ -388,19 +392,19 @@ class PhoneEngine(val context: Context) {
             else -> accessibility?.observe(limit, owner, options) ?: privilegedObserve(limit, options)
         }.put("requested_limit", requestedLimit).put("effective_limit", limit)
     }
-    private fun checkGuard(args: JSONObject, owner: String) {
+    private fun checkGuard(args: JSONObject, initial: JSONObject?) {
         val guard = args.optJSONObject("guard") ?: return
-        val data = observe(owner)
+        val data = initial ?: fail("precondition_failed", "缺少前置观察")
         if (guard.has("package_name") && data.optString("foreground_package", data.optString("package")) != guard.getString("package_name"))
             fail("precondition_failed", "前台应用与 guard 不符，本次动作未执行")
         guard.optJSONObject("selector")?.let { selector ->
             if (PhoneSelectors.rows(data).none { PhoneSelectors.matches(it, selector) }) fail("precondition_failed", "界面不满足 guard，本次动作未执行")
         }
     }
-    private fun resolveSelector(args: JSONObject, owner: String): JSONObject {
+    private fun resolveSelector(args: JSONObject, initial: JSONObject?): JSONObject {
         val selector = args.optJSONObject("selector") ?: return args
         if (PhoneAccessibility.current == null) fail("permission_required", "selector 操作需要无障碍服务")
-        val state = observe(owner, JSONObject().put("mode", "compact"))
+        val state = initial ?: fail("precondition_failed", "缺少选择器观察")
         val row = PhoneSelectors.unique(state, selector)
         return JSONObject(args.toString()).put("node_id", row.getString("node_id")).put("snapshot_id", state.getString("snapshot_id"))
     }
@@ -506,6 +510,18 @@ class PhoneEngine(val context: Context) {
         else -> fail("invalid_arguments", "action must be list/upload/download")
     } }
     companion object {
+        private val receiptReads = setOf("phone_get_capabilities", "phone_list_devices", "phone_list_apps", "phone_get_operation",
+            "phone_observe", "phone_find_nodes", "phone_screenshot", "phone_wait", "phone_get_user_reply")
+        private val sensitiveTools = setOf("phone_shell", "phone_input_text", "phone_android", "phone_intent", "phone_content", "phone_files", "phone_notifications")
+        // Retain definitive execution metadata, without duplicating private command/input output.
+        private fun privateReceipt(result: JSONObject): JSONObject {
+            val source = result.getJSONObject("structuredContent")
+            val data = JSONObject().put("cached_payload_redacted", true)
+            for (key in listOf("operation_id", "execution", "code", "retryable", "hint", "accepted", "exit_code", "timed_out", "matched", "metrics", "bytes", "affected"))
+                if (source.has(key)) data.put(key, source.get(key))
+            return JSONObject().put("isError", result.optBoolean("isError")).put("structuredContent", data)
+                .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", data.toString())))
+        }
         @Volatile private var instance: PhoneEngine? = null
         fun get(context: Context): PhoneEngine = instance ?: synchronized(this) { instance ?: PhoneEngine(context.applicationContext).also { instance = it } }
         fun errorResult(error: Exception): JSONObject {

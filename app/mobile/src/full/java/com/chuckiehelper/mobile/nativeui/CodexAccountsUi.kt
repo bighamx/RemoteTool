@@ -103,6 +103,7 @@ private fun CodexUsageValues(usage: JSONObject?, compact: Boolean, onClick: () -
 fun CodexAccountsDialog(model: HermesModel, close: () -> Unit, onManageProviders: () -> Unit, accountChanged: () -> Unit) {
     var remove by remember { mutableStateOf<JSONObject?>(null) }
     var showProviders by remember { mutableStateOf(false) }
+    var showUsage by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { model.fetchProviders() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(model, lifecycle) {
@@ -111,6 +112,7 @@ fun CodexAccountsDialog(model: HermesModel, close: () -> Unit, onManageProviders
         }
     }
     var resetWorkspace by remember { mutableStateOf<JSONObject?>(null) }
+    if (showUsage) { CodexUsageDialog(model) { showUsage = false }; return }
     val source = model.workspaces
     val workspaces = source.array("data").objects()
     var accountMenu by remember { mutableStateOf(false) }
@@ -243,6 +245,7 @@ fun CodexAccountsDialog(model: HermesModel, close: () -> Unit, onManageProviders
                 } }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { showUsage = true }) { Text("用量图表") }
                 TextButton(onClick = { model.beginAccountLogin("", true) {}; close() }, enabled = !model.switchingAccount && !model.loginStarting) { Text("登录其他工作空间") }
                 TextButton(onClick = close) { Text("关闭") }
             }

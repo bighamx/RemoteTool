@@ -225,7 +225,8 @@ class Phone:
         # Transport failures are not retried. Only explicit session_not_found is recovered by call().
         for attempt in range(1):
             try:
-                with self._opener.open(req, timeout=self.timeout) as resp:
+                installing = payload.get("method") == "tools/call" and payload.get("params", {}).get("name") == "phone_manage_app" and payload.get("params", {}).get("arguments", {}).get("action") == "install"
+                with self._opener.open(req, timeout=max(self.timeout, 130) if installing else self.timeout) as resp:
                     data = resp.read(12 * 1024 * 1024 + 1)
                     if len(data) > 12 * 1024 * 1024:
                         raise PhoneError("response_too_large", "MCP 响应超过 12 MiB")
