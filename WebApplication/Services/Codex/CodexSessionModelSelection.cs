@@ -5,6 +5,25 @@ namespace RemoteTool.WebApi.Services.Codex;
 
 internal static class CodexSessionModelSelection
 {
+    public static JsonObject Observe(JsonObject saved, JsonObject native, string provider) {
+        var selection = saved.DeepClone().AsObject();
+        var observedAt = native.L("observedAt");
+        if (native.S("model").Length == 0 || observedAt <= Math.Max(saved.L("selectedAt"), saved.L("observedAt"))) return selection;
+        // A later native turn supersedes an older next-turn preference, including legacy caches.
+        selection["model"] = native["model"]!.DeepClone();
+        selection["reasoningEffort"] = native["reasoningEffort"]?.DeepClone();
+        selection["serviceTier"] = native["serviceTier"]?.DeepClone();
+        selection["observedAt"] = observedAt;
+        if (saved.S("model") != native.S("model") || provider.Length > 0 && provider != saved.S("modelProvider"))
+            selection.Remove("modelMetadata");
+        if (provider.Length > 0 && provider != selection.S("modelProvider")) {
+            selection["modelProvider"] = provider;
+            selection.Remove("providerBaseUrl");
+            selection.Remove("officialProvider");
+        }
+        return selection;
+    }
+
     public static bool ManagedProxy(JsonNode definition) => definition.S("experimental_bearer_token") == "PROXY_MANAGED";
     // CC Switch leaves its managed local endpoint on disk when the user switches
     // back to official routing. A dormant table is not a session routing choice.

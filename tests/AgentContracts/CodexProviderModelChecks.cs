@@ -8,6 +8,29 @@ internal static class CodexProviderModelChecks
     public static async Task Run() {
         static void Check(bool value, string name) { if (!value) throw new Exception(name); }
         var config = Obj(("model_provider", "openai"), ("model", "gpt-default"));
+        var observedHome = Path.Combine(Path.GetTempPath(), "codex-model-observation-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(observedHome);
+        try {
+            var rollout = Path.Combine(observedHome, "rollout.jsonl");
+            var cache = Path.Combine(observedHome, "model-selections.json");
+            void NativeModel(string model, long timestamp) => File.AppendAllText(rollout,
+                Obj(("type", "turn_context"), ("timestamp", DateTimeOffset.FromUnixTimeMilliseconds(timestamp).ToString("O")),
+                    ("payload", Obj(("model", model), ("effort", "medium")))).ToJsonString() + "\n");
+            NativeModel("gpt-6.1-sol", 1000);
+            var legacySelection = Obj(("model", "gpt-6-astra"), ("modelProvider", "openai"), ("serviceTier", "priority"));
+            var observedSelection = CodexSessionModelSelection.Observe(legacySelection, CodexRollout.LastSettings(observedHome, rollout), "openai");
+            Check(observedSelection.S("model") == "gpt-6.1-sol" && observedSelection.S("reasoningEffort") == "medium", "native turn replaces a legacy model cache");
+            Check(observedSelection["serviceTier"] == null && legacySelection.S("model") == "gpt-6-astra", "observation clears stale tuning without mutating the previous receipt");
+            File.WriteAllText(cache, observedSelection.ToJsonString());
+            observedSelection = JsonNode.Parse(File.ReadAllText(cache))!.AsObject();
+            observedSelection["model"] = "pending-choice"; observedSelection["selectedAt"] = 2000;
+            observedSelection = CodexSessionModelSelection.Observe(observedSelection, CodexRollout.LastSettings(observedHome, rollout), "openai");
+            Check(observedSelection.S("model") == "pending-choice", "older native history preserves a newly selected next-turn model after cache reload");
+            NativeModel("desktop-new-model", 3000);
+            observedSelection = CodexSessionModelSelection.Observe(observedSelection, CodexRollout.LastSettings(observedHome, rollout), "openai");
+            Check(observedSelection.S("model") == "desktop-new-model", "a later desktop turn supersedes the previous user preference");
+            Check(CodexSessionModelSelection.Observe(observedSelection, new(), "openai").S("model") == "desktop-new-model", "missing native evidence retains the latest known selection");
+        } finally { Directory.Delete(observedHome, true); }
         Check(CodexSessionModelSelection.ManagedProxy(Obj(("experimental_bearer_token", "PROXY_MANAGED"), ("base_url", "http://localhost:45678/v1"))), "CC placeholder detection uses ownership marker rather than port");
         Check(!CodexSessionModelSelection.ManagedProxy(Obj(("name", "custom"), ("base_url", "http://127.0.0.1:15721/v1"))), "ordinary custom endpoints are not classified by address alone");
         var native = Obj(("data", new JsonArray(Obj(("id", "gpt-native"), ("model", "gpt-native")))));

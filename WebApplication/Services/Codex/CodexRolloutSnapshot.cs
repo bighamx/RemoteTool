@@ -80,7 +80,8 @@ internal static class CodexRolloutSnapshot
                 state.Permissions=Obj(("sandbox",payload["sandbox_policy"]),("approvalPolicy",payload["approval_policy"]),
                     ("observed_at",timestamp),("turn_id",payload["turn_id"]));
                 state.Settings = Obj(("model", payload["model"]), ("reasoningEffort", payload["effort"] ?? payload["reasoning_effort"]),
-                    ("serviceTier", payload["service_tier"]), ("collaborationMode", payload["collaboration_mode"]));
+                    ("serviceTier", payload["service_tier"]), ("collaborationMode", payload["collaboration_mode"]),
+                    ("observedAt", timestamp));
             }
             if (kind == "compacted") {
                 state.Context = Obj(("available", false)); state.CompactedAt = timestamp;

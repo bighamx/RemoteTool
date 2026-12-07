@@ -660,6 +660,7 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
         private set
     private var schedulesSession: String? = null
     private var schedulesReadVersion = 0
+    private var schedulesReadConnection: NativeApi? = null
 
     var capabilities by mutableStateOf(JSONObject())
         private set
@@ -1390,6 +1391,8 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
         workspaceWarmupEpoch++; workspaceWarmup = null; workspaceWarmupSaving = false; workspaceWarmupError = null
         workspaceResetCredits = emptyMap(); workspaceResetLoading = emptySet(); workspaceResetActions.clear(); workspaceResetErrors = emptyMap()
         openingGeneration++; openingSession = null; contextPrefetchedSession = null; activeRunCheckSession = null
+        schedulesReadVersion++; schedulesReadConnection = null; schedulesSession = null
+        schedules = emptyList(); schedulesReadError = null; schedulesLoading = false
         api = value.withReadPolicy(noRetry = true, onReadSuccess = {
             if (api.base == value.base) {
                 if (error == readConnectionError) error = null
@@ -1423,23 +1426,29 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
         }
     }
 
-    suspend fun loadSchedules() {
+    suspend fun loadSchedules(force: Boolean = false) {
+        if (!this::api.isInitialized) return
         val session = selectedId.takeIf { agent == "codex" }
         val connection = api
+        if (!force && schedulesLoading && schedulesSession == session && schedulesReadConnection === connection) return
         val version = ++schedulesReadVersion
         if (schedulesSession != session) { schedules = emptyList(); schedulesReadError = null; schedulesSession = session }
-        if (session == null) { schedulesLoading = false; return }
+        if (session == null) { schedulesLoading = false; schedulesReadConnection = null; return }
+        schedulesReadConnection = connection
         schedulesLoading = true
         fun current() = selectedId == session && api === connection && schedulesReadVersion == version
         try {
-            val items = connection.json("$root/schedules?sessionId=" + q(session)).getJSONArray("items")
+            // This independent GET has no session-recovery path. Allow the normal one-shot
+            // fresh-connection retry before reporting a transient transport failure.
+            val items = connection.withReadPolicy(noRetry = false)
+                .json("$root/schedules?sessionId=" + q(session)).getJSONArray("items")
             if (current()) {
                 schedules = items.objects().sortedByDescending { it.optLong("created_at") }
                 schedulesReadError = null
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { if (current()) schedulesReadError = connectionFailureMessage(error) }
-        finally { if (current()) schedulesLoading = false }
+        finally { if (current()) { schedulesLoading = false; schedulesReadConnection = null } }
     }
 
     suspend fun addSchedule(text: String, sendAt: Long): Boolean {
@@ -1454,7 +1463,7 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
                 "timeZone" to java.util.TimeZone.getDefault().id,
                 "clientKey" to java.util.UUID.randomUUID().toString(),
             ))
-            loadSchedules()
+            loadSchedules(force = true)
             return true
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
@@ -1467,7 +1476,7 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
         scheduleBusy = true
         try {
             api.json(api.request("$root/schedules/" + q(id), null).newBuilder().delete().build())
-            loadSchedules()
+            loadSchedules(force = true)
             return true
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {

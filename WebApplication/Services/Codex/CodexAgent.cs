@@ -65,9 +65,11 @@ internal sealed partial class CodexAgent : IAsyncDisposable
         }
         if (saved != null) {
             var config = await Config();
-            var resolved = CodexSessionModelSelection.Reconcile(saved, config);
+            var path = CodexPreviewRollout.LatestPath(home, id, "");
+            var observed = CodexSessionModelSelection.Observe(saved, CodexRollout.LastSettings(home, path), ThreadProvider(id));
+            var resolved = CodexSessionModelSelection.Reconcile(observed, config);
             if (saved.S("modelProvider") != resolved.S("modelProvider") && resolved.B("officialProvider"))
-                resolved = CodexSessionModelSelection.Reconcile(saved, config, await rpc.Call("model/list", new()));
+                resolved = CodexSessionModelSelection.Reconcile(observed, config, await rpc.Call("model/list", new()));
             lock (gate) {
                 if (active.TryGetValue(id, out var running) && runs[running].S("status") is "started" or "queued")
                     return sessionOverrides.GetValueOrDefault(id)?.DeepClone().AsObject();
@@ -105,6 +107,7 @@ internal sealed partial class CodexAgent : IAsyncDisposable
         // The submitted UI snapshot is authoritative. Drop only our idle owner,
         // but retain a new thread's only in-memory copy until its first message.
         if (!unpersisted) await ReleaseSessionCore(id);
+        selection["selectedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         lock (gate) { sessionOverrides[id] = selection; staleModelRuntimes.Remove(id); PersistModels(); }
     }
     private readonly Dictionary<string, JsonObject> contexts = new();
@@ -1957,7 +1960,10 @@ internal sealed partial class CodexAgent : IAsyncDisposable
                 var selection = await SessionSelection(session);
                 var result = await ReadThread(session, false, context.RequestAborted);
                 var thread = result["thread"]!; var model = CodexRollout.LastModel(home, RolloutPath(thread)); var provider = thread.S("modelProvider");
-                lock (gate) if (loaded.TryGetValue(session, out var current)) { model = current.S("model", model); provider = current.S("modelProvider", provider); }
+                lock (gate) if (loaded.TryGetValue(session, out var current)) {
+                    if (model.Length == 0) model = current.S("model");
+                    if (provider.Length == 0) provider = current.S("modelProvider");
+                }
                 if (selection != null) { model = selection.S("model", model); provider = selection.S("modelProvider", provider); }
                 var info = Session(thread); info["model"] = model; info["provider"] = provider;
                 var tuning = CodexRollout.LastSettings(home, RolloutPath(thread));
@@ -2040,6 +2046,7 @@ internal sealed partial class CodexAgent : IAsyncDisposable
                         if (thread["status"].S("type") == "active" || CodexRollout.IsRunning(home, RolloutPath(thread))) throw new CodexError("请等待当前任务结束后修改模型设置", 409);
                         if (thread.S("modelProvider") != selection.S("modelProvider")) throw new CodexError("该会话由桌面端管理，请在桌面切换 Provider；手机可修改模型、思考程度和速度", 409);
                     }
+                    selection["selectedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     lock (gate) { sessionOverrides[session] = selection; PersistModels(); }
                     return Obj(("model", selection["model"]), ("provider", selection["modelProvider"]), ("reasoning_effort", selection["reasoningEffort"]), ("service_tier", selection["serviceTier"]));
                 } finally { settingsLock.Release(); }
