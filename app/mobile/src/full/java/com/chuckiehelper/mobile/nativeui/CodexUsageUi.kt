@@ -20,27 +20,12 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import org.json.JSONObject
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.time.*
 import java.time.format.DateTimeFormatter
 
 private data class UsageEvent(val workspace: String, val name: String, val at: Long, val expiry: Boolean, val title: String, val estimated: Boolean = false, val startAt: Long? = null)
-
-internal data class CodexAxisWindow(val end: Long, val duration: Long, val remaining: Double?)
-
-internal fun codexAxisWindow(usage: JSONObject?, weekly: Boolean): CodexAxisWindow? {
-    val minutes = if (weekly) 10080 else 300
-    val groups = listOfNotNull(usage?.optJSONObject("rateLimits")) + usage?.optJSONObject("rateLimitsByLimitId")?.let { all ->
-        all.keys().asSequence().mapNotNull { all.optJSONObject(it) }.toList()
-    }.orEmpty()
-    val raw = groups.flatMap { listOfNotNull(it.optJSONObject("primary"), it.optJSONObject("secondary")) }
-        .firstOrNull { it.optInt("windowDurationMins") == minutes } ?: return null
-    val end = raw.optLong("resetsAt").takeIf { it > 0 } ?: return null
-    val used = raw.optDouble("usedPercent", Double.NaN)
-    return CodexAxisWindow(end, minutes * 60L, used.takeIf { it.isFinite() }?.let { (100 - it).coerceIn(0.0, 100.0) })
-}
 
 @Composable
 internal fun CodexUsageDialog(model: HermesModel, close: () -> Unit) {
@@ -61,14 +46,17 @@ internal fun CodexUsageDialog(model: HermesModel, close: () -> Unit) {
         while (isActive) { delay(30_000); now = Instant.now().epochSecond }
     }
     val visible = spaces.filter { filter.isBlank() || it.optString("id") == filter }
+    fun usageFor(id: String) =
+        model.workspaceResetCredits[id]?.optJSONObject("usage") ?: model.workspaceUsages[id]?.optJSONObject("usage")
+    val quotas = visible.associate { space ->
+        val id = space.optString("id")
+        id to codexQuotaWindows(usageFor(id))
+    }
     val events = visible.flatMap { space ->
         val id = space.optString("id")
         val name = space.optString("workspace_name").ifBlank { space.optString("name") }
-        val usage = model.workspaceResetCredits[id]?.optJSONObject("usage") ?: model.workspaceUsages[id]?.optJSONObject("usage")
-        val limits = usage?.optJSONObject("rateLimits")
-        val weekly = listOfNotNull(limits?.optJSONObject("primary"), limits?.optJSONObject("secondary")).firstOrNull { it.optInt("windowDurationMins") == 10080 }
-        val reset = weekly?.optLong("resetsAt") ?: 0
-        val cards = usage?.optJSONObject("rateLimitResetCredits")?.array("credits")?.objects().orEmpty()
+        val reset = quotas[id]?.weekly?.end ?: 0
+        val cards = usageFor(id)?.optJSONObject("rateLimitResetCredits")?.array("credits")?.objects().orEmpty()
         listOfNotNull(reset.takeIf { it > now }?.let { UsageEvent(id, name, it, false, "周额度重置") }) +
             cards.filter { it.optString("status") == "available" && it.optLong("expiresAt") > now }.distinctBy { it.optString("id") }.map {
                 UsageEvent(id, name, it.optLong("expiresAt"), true, it.optString("title").ifBlank { "重置卡到期" })
@@ -93,21 +81,19 @@ internal fun CodexUsageDialog(model: HermesModel, close: () -> Unit) {
                     }
                     items(visible, key = { it.optString("id") }) { space ->
                         val id = space.optString("id")
-                        val result = model.workspaceResetCredits[id] ?: model.workspaceUsages[id]
-                        val usage = result?.optJSONObject("usage")
-                        val limits = usage?.optJSONObject("rateLimits")
-                        val weekly = listOfNotNull(limits?.optJSONObject("primary"), limits?.optJSONObject("secondary")).firstOrNull { it.optInt("windowDurationMins") == 10080 }
-                        val used = weekly?.optDouble("usedPercent", Double.NaN) ?: Double.NaN
-                        val credits = usage?.optJSONObject("rateLimitResetCredits")
+                        val quota = quotas[id]
+                        val remaining = quota?.weekly?.remaining
+                        val credits = usageFor(id)?.optJSONObject("rateLimitResetCredits")
                         OutlinedCard(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(space.optString("workspace_name"), style = MaterialTheme.typography.titleMedium)
-                                codexAxisWindow(usage, false)?.let { short ->
-                                    Text("5 小时剩余 " + (short.remaining?.let { "${it.toInt()}%" } ?: "未知") + " · 重置 " + timestamp(short.end), style = MaterialTheme.typography.bodySmall)
-                                }
-                                Text(if (used.isFinite()) "周额度剩余 ${(100 - used).coerceIn(0.0, 100.0).toInt()}%" else "周额度未知")
-                                if (used.isFinite()) LinearProgressIndicator(progress = { ((100 - used).coerceIn(0.0, 100.0) / 100).toFloat() }, modifier = Modifier.fillMaxWidth())
-                                weekly?.optLong("resetsAt")?.takeIf { it > 0 }?.let { Text("周重置 " + timestamp(it), style = MaterialTheme.typography.bodySmall) }
+                                val short = quota?.fiveHour
+                                val shortRemaining = short?.remaining?.let { "${it.toInt()}%" } ?: "未知"
+                                val shortReset = short?.end?.let { " · 重置 " + timestamp(it) }.orEmpty()
+                                Text("5 小时剩余 " + shortRemaining + shortReset, style = MaterialTheme.typography.bodySmall)
+                                Text(remaining?.let { "周额度剩余 ${it.toInt()}%" } ?: "周额度未知")
+                                remaining?.let { LinearProgressIndicator(progress = { (it / 100).toFloat() }, modifier = Modifier.fillMaxWidth()) }
+                                quota?.weekly?.end?.let { Text("周重置 " + timestamp(it), style = MaterialTheme.typography.bodySmall) }
                                 Text("有效卡 " + (credits?.takeIf { !it.isNull("availableCount") }?.optInt("availableCount")?.toString() ?: "未知") + " 张 · 当前可用 " + (credits?.takeIf { !it.isNull("applicableCount") }?.optInt("applicableCount")?.toString() ?: "未知") + " 张", style = MaterialTheme.typography.bodySmall)
                                 if (id in model.workspaceResetLoading) Text("正在读取…")
                                 model.workspaceResetErrors[id]?.let { Text(it + " · 到期详情待刷新", color = MaterialTheme.colorScheme.error) }
@@ -143,8 +129,8 @@ internal fun CodexUsageDialog(model: HermesModel, close: () -> Unit) {
                                 visible.forEach { space ->
                                     val id = space.optString("id")
                                     val name = space.optString("workspace_name")
-                                    val usage = (model.workspaceResetCredits[id] ?: model.workspaceUsages[id])?.optJSONObject("usage")
-                                    val quota = codexAxisWindow(usage, weekly)
+                                    val quota = quotas[id]?.let { if (weekly) it.weekly else it.fiveHour }
+                                    val quotaEnd = quota?.end
                                     Text(name, style = MaterialTheme.typography.titleSmall)
                                     val primary = MaterialTheme.colorScheme.primary
                                     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -159,13 +145,13 @@ internal fun CodexUsageDialog(model: HermesModel, close: () -> Unit) {
                                                 drawLine(muted, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx())
                                             }
                                         }
-                                        if (quota != null) {
-                                            val segments = listOf(Triple(quota.end - quota.duration, quota.end, false)) +
-                                                if (quota.end > now) listOf(Triple(quota.end, quota.end + quota.duration, true)) else emptyList()
+                                        if (quota != null && quotaEnd != null) {
+                                            val segments = listOf(Triple(quotaEnd - quota.duration, quotaEnd, false)) +
+                                                if (quotaEnd > now) listOf(Triple(quotaEnd, quotaEnd + quota.duration, true)) else emptyList()
                                             segments.filter { it.second > start && it.first < end }.forEach { (from, to, estimated) ->
                                                 val left = (maxOf(from, start) - start) / span
                                                 val length = (minOf(to, end) - maxOf(from, start)) / span
-                                                val label = if (estimated) "后续窗口（推算）" else if (quota.end <= now) "已结束，待刷新" else "剩余 " + (quota.remaining?.let { "${it.toInt()}%" } ?: "未知")
+                                                val label = if (estimated) "后续窗口（推算）" else if (quotaEnd <= now) "已结束，待刷新" else "剩余 " + (quota.remaining?.let { "${it.toInt()}%" } ?: "未知")
                                                 val outline = if (estimated) muted else primary
                                                 Box(Modifier.offset(x = width * left, y = 36.dp).width(width * length).height(32.dp)
                                                     .drawBehind { drawRect(outline.copy(alpha = if (estimated) 0f else 0.15f)); drawRect(outline, style = Stroke(width = 1.dp.toPx(), pathEffect = if (estimated) PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())) else null)) }
@@ -182,7 +168,7 @@ internal fun CodexUsageDialog(model: HermesModel, close: () -> Unit) {
                                         }
                                         if (now in start..end) Text("现在", Modifier.offset(x = width * ((now - start) / span), y = 80.dp), style = MaterialTheme.typography.labelSmall)
                                     }
-                                    Text(if (quota == null) "配额窗口未知，请刷新" else "当前窗口 " + timestamp(quota.end - quota.duration) + " — " + timestamp(quota.end), style = MaterialTheme.typography.labelSmall)
+                                    Text(if (quota == null || quotaEnd == null) "配额窗口未知，请刷新" else "当前窗口 " + timestamp(quotaEnd - quota.duration) + " — " + timestamp(quotaEnd), style = MaterialTheme.typography.labelSmall)
                                     Spacer(Modifier.height(14.dp))
                                 }
                             }

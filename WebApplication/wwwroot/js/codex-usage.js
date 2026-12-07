@@ -7,17 +7,19 @@
     const time = stamp => seconds(stamp) ? new Date(stamp*1000).toLocaleString('zh-CN',{hour12:false}) : '时间未知';
     function normalize(workspace, response, now) {
         const usage=response?.usage || {};
-        const groups=[usage.rateLimits,...Object.values(usage.rateLimitsByLimitId || {})].filter(Boolean);
+        // The keyed Codex snapshot is authoritative; legacy snapshots may omit their ID.
+        const legacy = usage.rateLimits;
+        const legacyIsCodex = legacy && (legacy.limitId == null || legacy.limitId === '' || legacy.limitId === 'codex');
+        const bucket = usage.rateLimitsByLimitId?.codex ?? (legacyIsCodex ? legacy : null);
+        const quotaWindows = [bucket?.primary, bucket?.secondary];
         const windows = {};
         for (const [key, minutes] of [['weekly', 10080], ['fiveHour', 300]]) {
-            const raw = groups.flatMap(group => [group.primary, group.secondary]).find(value => Number(value?.windowDurationMins) === minutes);
+            const raw = quotaWindows.find(value => Number(value?.windowDurationMins) === minutes);
             const value = finite(raw?.usedPercent) ? Number(raw.usedPercent) : null;
             windows[key] = {end: seconds(raw?.resetsAt), duration: minutes * 60,
                 remaining: value === null ? null : Math.max(0, Math.min(100, 100 - value))};
         }
-        const weekly=groups.flatMap(group=>[group.primary,group.secondary]).find(window=>Number(window?.windowDurationMins)===10080);
-        const reset=seconds(weekly?.resetsAt);
-        const used=finite(weekly?.usedPercent)?Number(weekly.usedPercent):null;
+        const reset = windows.weekly.end;
         const credits=usage.rateLimitResetCredits;
         const id=String(workspace.id), name=workspace.workspace_name || workspace.name || '工作空间';
         const knownCredits=Array.isArray(credits?.credits);
@@ -26,7 +28,7 @@
             if (!card || card.status!=='available' || (seconds(card.expiresAt) && Number(card.expiresAt)<=now)) return false;
             const identity=String(card.id || '');if(identity && seen.has(identity))return false;if(identity)seen.add(identity);return true;
         }).map((card,index)=>({...card,key:`${id}:credit:${card.id || index}`,workspaceId:id,workspaceName:name,at:seconds(card.expiresAt),kind:'expiry'}));
-        return {id,name,windows,plan:workspace.plan_type || usage.rateLimits?.planType || '',remaining:used===null?null:Math.max(0,Math.min(100,100-used)),
+        return {id,name,windows,plan:workspace.plan_type || bucket?.planType || '',remaining:windows.weekly.remaining,
             resetAt:reset,resetPassed:reset!==null && reset<=now,available:count(credits?.availableCount),applicable:count(credits?.applicableCount),
             cards,knownCredits,checkedAt:seconds(response?.checked_at)||seconds(usage.observed_at)||now,stale:false,error:'',loading:false};
     }

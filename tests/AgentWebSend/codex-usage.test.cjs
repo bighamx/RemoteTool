@@ -40,3 +40,38 @@ test('failed workspace retains prior data and successful workspace still refresh
  assert.equal(vm.rows.find(row=>row.id==='two').stale,true);
  assert.equal(vm.loading,false);
 });
+
+const window = (windowDurationMins, usedPercent, resetsAt) => ({windowDurationMins, usedPercent, resetsAt});
+const normalizeLimits = limits => usage.normalize({id:'one'}, {usage:limits}, 100);
+
+test('keyed Codex snapshot never fills a missing window from legacy or another bucket',()=>{
+ const row=normalizeLimits({
+  rateLimits:{limitId:'codex',primary:window(300,60,200)},
+  rateLimitsByLimitId:{
+   other:{primary:window(300,85,300),secondary:window(10080,75,800)},
+   codex:{secondary:window(10080,20,700)}
+  }
+ });
+ assert.deepEqual(row.windows.fiveHour,{end:null,duration:18000,remaining:null});
+ assert.deepEqual(row.windows.weekly,{end:700,duration:604800,remaining:80});
+ assert.equal(row.remaining,80);
+ assert.equal(row.resetAt,700);
+});
+
+test('keyed-only windows use durations and keep absent fields distinct from zero remaining',()=>{
+ const row=normalizeLimits({rateLimitsByLimitId:{codex:{
+  primary:window(10080,100),secondary:window(300,null,200)
+ }}});
+ assert.deepEqual(row.windows.weekly,{end:null,duration:604800,remaining:0});
+ assert.deepEqual(row.windows.fiveHour,{end:200,duration:18000,remaining:null});
+ assert.equal(row.remaining,0);
+ assert.equal(row.resetAt,null);
+});
+
+test('legacy-only Codex compatibility does not admit explicitly unrelated snapshots',()=>{
+ const secondary=window(10080,20,400);
+ assert.equal(normalizeLimits({rateLimits:{secondary}}).remaining,80);
+ assert.equal(normalizeLimits({rateLimits:{limitId:'codex',secondary}}).remaining,80);
+ assert.equal(normalizeLimits({rateLimits:{limitId:'other',secondary},rateLimitsByLimitId:{other:{secondary}}}).remaining,null);
+ assert.equal(normalizeLimits({rateLimitsByLimitId:{other:{secondary}}}).remaining,null);
+});
