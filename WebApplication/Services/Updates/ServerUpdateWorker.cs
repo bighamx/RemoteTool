@@ -187,6 +187,13 @@ public sealed partial class Worker(string configPath, IUpdateRuntime? runtime = 
                 using var result = await http.SendAsync(request);
                 }
             } catch { /* A failed Web process is recovered from the durable transaction next run. */ }
+            // Restore availability and release the update lock before potentially slow housekeeping.
+            heldLock.Dispose();
+            try { UpdateJobRetention.Cleanup(root); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) {
+                // Housekeeping must never change the update/rollback outcome.
+                System.Diagnostics.Trace.TraceWarning("Update backup cleanup failed: {0}", error.GetType().Name);
+            }
         }
     }
 }

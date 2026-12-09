@@ -20,9 +20,22 @@ public sealed partial class Worker
         ".dll", ".so", ".dylib", ".pdb", ".exe", ".json", ".config", ".py", ".md", ".cshtml", ".js", ".css", ".html", ".svg", ".png", ".woff", ".woff2"
     };
     static bool ConfigurationFile(string path) => Path.GetFileName(path).StartsWith("appsettings", StringComparison.OrdinalIgnoreCase) || Path.GetFileName(path).Equals("web.config", StringComparison.OrdinalIgnoreCase);
-    static string[] RuntimeFiles(string directory) => Directory.EnumerateFiles(directory, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
-        .Where(p => CodeExtensions.Contains(Path.GetExtension(p)) && !Path.GetRelativePath(directory, p).Split(Path.DirectorySeparatorChar)
-            .Any(s => new[] { "logs", "uploads", "data", "attachments" }.Contains(s, StringComparer.OrdinalIgnoreCase))).ToArray();
+    static string[] RuntimeFiles(string directory) {
+        var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "logs", "uploads", "data", "attachments", "ShadowCopyDirectory", "deploy", ".history-backups"
+        };
+        var files = new List<string>();
+        var pending = new Stack<string>(); pending.Push(directory);
+        while (pending.TryPop(out var folder))
+            foreach (var entry in Directory.EnumerateFileSystemEntries(folder)) {
+                var attributes = File.GetAttributes(entry);
+                if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+                if ((attributes & FileAttributes.Directory) != 0) {
+                    if (!excluded.Contains(Path.GetFileName(entry))) pending.Push(entry);
+                } else if (CodeExtensions.Contains(Path.GetExtension(entry))) files.Add(entry);
+            }
+        return files.ToArray();
+    }
     static string BuildId(string path) {
         using var file = File.OpenRead(path); using var pe = new PEReader(file);
         var reader = pe.GetMetadataReader(); return reader.GetGuid(reader.GetModuleDefinition().Mvid).ToString("N");

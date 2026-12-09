@@ -106,10 +106,34 @@ try {
         Assert(result["ready"]!.GetValue<bool>() == !pending, "Warmup readiness: " + status);
         Assert(File.ReadAllText(statePath) == before, "Readiness must preserve warmup receipts: " + status);
     }
+    // A new Web process cleans legacy jobs before checking releases, including when offline.
+    RemoteToolPaths.ProgramData = Path.Combine(root, "startup-retention");
+    var startupRoot = Path.Combine(RemoteToolPaths.ProgramData, "updates");
+    var startupJobs = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid().ToString("N")).ToArray();
+    for (var i = 0; i < startupJobs.Length; i++) {
+        var folder = Path.Combine(startupRoot, "jobs", startupJobs[i]);
+        Directory.CreateDirectory(Path.Combine(folder, "runtime-backup"));
+        File.WriteAllText(Path.Combine(folder, "runtime-backup", "WebApplication.dll"), "isolated rollback fixture");
+        UpdateContract.Write(Path.Combine(folder, "status.json"), new UpdateJob(startupJobs[i], "completed", "", 0, "test"));
+        File.SetLastWriteTimeUtc(Path.Combine(folder, "status.json"), DateTime.UtcNow.AddDays(-i-1));
+    }
+    HttpResponseMessage StartupReply() => new(HttpStatusCode.OK) { Content = new StringContent("{}") };
+    using (var service = new ServerUpdateService(new StartupOfflineClients(), new ConfigurationBuilder().Build(), new TestEnvironment(root),
+        new HermesManagement(), new HermesProfiles(), new HermesBridge(StartupReply), new CodexBridge(StartupReply), new ClaudeBridge(), new RunRegistry(), new UpdaterBootstrap())) {
+        await service.StartAsync(default);
+        for (var i = 0; i < 100 && !File.Exists(Path.Combine(startupRoot, "cleanup.json")); i++) await Task.Delay(20);
+        Assert(!Directory.Exists(Path.Combine(startupRoot, "jobs", startupJobs[2], "runtime-backup")), "New server startup must clean old backups without an update or network");
+        Assert(Directory.Exists(Path.Combine(startupRoot, "jobs", startupJobs[0], "runtime-backup")) &&
+            Directory.Exists(Path.Combine(startupRoot, "jobs", startupJobs[1], "runtime-backup")), "Startup cleanup must preserve the latest two rollback points");
+        Assert(File.Exists(Path.Combine(startupRoot, "jobs", startupJobs[2], "status.json")), "Startup cleanup must preserve old job metadata");
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await service.StopAsync(stop.Token);
+    }
     Console.WriteLine($"Updater readiness: {checks} real-service checks passed");
 } finally { Directory.Delete(root, true); }
 
 sealed class Clients : IHttpClientFactory { public HttpClient CreateClient(string name) => new(); }
+sealed class StartupOfflineClients : IHttpClientFactory { public HttpClient CreateClient(string name) => throw new IOException("isolated offline fixture"); }
 sealed class TestEnvironment(string root) : IWebHostEnvironment {
     public string ApplicationName { get; set; } = "tests";
     public string EnvironmentName { get; set; } = "Testing";

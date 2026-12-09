@@ -241,6 +241,11 @@ public sealed class ServerUpdateService(IHttpClientFactory clients, IConfigurati
     protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
         while (!stoppingToken.IsCancellationRequested) {
             try {
+                // Runs at startup and on the existing 30-minute polling interval, even in source mode.
+                try { await Task.Run(() => UpdateJobRetention.Cleanup(root), stoppingToken); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) {
+                    Trace.TraceWarning("Update backup cleanup failed: {0}", error.GetType().Name);
+                }
                 await Check(stoppingToken);
                 if (Installed && Installation.Mode != "source" && !BusyJob && Policy.Mode != "notify" && File.Exists(FileAt("check.json")) &&
                     JsonNode.Parse(File.ReadAllText(FileAt("check.json")))?["available"]?.GetValue<bool>() == true &&

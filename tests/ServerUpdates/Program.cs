@@ -7,6 +7,9 @@ using RemoteTool.WebApi.Services.Codex;
 using RemoteTool.WebApi.Services.Updates;
 
 if (args is ["--idle-fixture"]) { await Task.Delay(TimeSpan.FromMinutes(1)); return; }
+if (args is ["--cleanup-plan", var planRoot]) { Console.WriteLine(JsonSerializer.Serialize(UpdateJobRetention.Preview(planRoot), UpdateContract.Json)); return; }
+if (args is ["--cleanup-apply", var cleanupRoot]) { Console.WriteLine(JsonSerializer.Serialize(UpdateJobRetention.Cleanup(cleanupRoot), UpdateContract.Json)); return; }
+UpdateJobRetentionChecks.Run();
 if (await UpdaterProcessChecks.Handle(args)) return;
 await UpdaterProcessChecks.Run();
 await SourceRepositoryChecks.Run();
@@ -87,6 +90,13 @@ try {
             var releaseSource = scenario.StartsWith("release-");
             var job = new UpdateJob(Guid.NewGuid().ToString("N"), "requested", "", releaseSource ? 12 : 1, "local", SourceBuild: true, ReleaseSource: releaseSource, Force: scenario == "force-busy");
             UpdateContract.Write(Path.Combine(folder, "job.json"), job);
+            var retainedBeforeUpdate = UpdateJobRetentionChecks.Seed(folder, 1);
+            var oldBackup = UpdateJobRetentionChecks.Seed(folder, 2);
+            UpdateJobRetentionChecks.Seed(folder, 3);
+            foreach (var excluded in new[] { "ShadowCopyDirectory", "deploy", ".history-backups", "uploads", "data", "logs", "attachments" }) {
+                Directory.CreateDirectory(Path.Combine(output, excluded));
+                File.WriteAllText(Path.Combine(output, excluded, "do-not-back-up.dll"), "transient or user data");
+            }
             if (releaseSource) {
                 var snapshot = Path.Combine(folder, "jobs", job.Id); Directory.CreateDirectory(snapshot);
                 UpdateContract.Write(Path.Combine(snapshot, "manifest.json"), release);
@@ -106,6 +116,11 @@ try {
                 continue;
             }
             Assert(result.Phase == (failure ? "rolled_back" : "completed"), "Source rebuild failed: " + result.Message);
+            Assert(Directory.Exists(Path.Combine(folder, "jobs", retainedBeforeUpdate, "runtime-backup")) &&
+                !Directory.Exists(Path.Combine(folder, "jobs", oldBackup, "runtime-backup")), "Worker completion/rollback must retain only its backup and the previous one");
+            foreach (var excluded in new[] { "ShadowCopyDirectory", "deploy", ".history-backups", "uploads", "data", "logs", "attachments" })
+                Assert(!Directory.Exists(Path.Combine(folder, "jobs", job.Id, "runtime-backup", excluded)) &&
+                    File.Exists(Path.Combine(output, excluded, "do-not-back-up.dll")), "Runtime backup must skip transient and user data without deleting originals: " + excluded);
             if (failure) Assert(result.Message.Contains("compile failed") && File.Exists(Path.Combine(folder, "jobs", job.Id, "failure.json")), "Source rollback hid the compile error");
             Assert(runtime.BridgeStopped && runtime.BridgeWarmed, "Source rebuild must stop and restore its bridge");
             Assert(runtime.Forced == (scenario == "force-busy"), "Force must be passed only for the explicit job");

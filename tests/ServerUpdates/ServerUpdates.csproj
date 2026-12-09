@@ -4,6 +4,7 @@
     <Compile Include="../../WebApplication/Services/Updates/ServerUpdateWorker.cs" Link="ServerUpdateWorker.cs" />
     <Compile Include="../../WebApplication/Services/Updates/SourceUpdateWorker.cs" Link="SourceUpdateWorker.cs" />
     <Compile Include="../../WebApplication/Services/Updates/UpdateContract.cs" Link="UpdateContract.cs" />
+    <Compile Include="../../WebApplication/Services/Updates/UpdateJobRetention.cs" Link="UpdateJobRetention.cs" />
     <Compile Include="../../WebApplication/Services/Updates/LinuxUpdateWorker.cs" Link="LinuxUpdateWorker.cs" />
     <Compile Include="../../WebApplication/Services/Updates/SystemdControl.cs" Link="SystemdControl.cs" />
     <Compile Include="../../WebApplication/Services/Updates/UpdaterProcess.cs" Link="UpdaterProcess.cs" />

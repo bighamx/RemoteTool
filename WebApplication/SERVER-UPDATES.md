@@ -71,6 +71,10 @@ Windows 正式部署使用 `-Mode Release -InitialRelease C:\staging\server`。�
 
 任务日志、清单快照、备份、状态位于 updates/jobs；每个任务的版本固定，后续检查不会替换其清单。启动后核对 worker 的 PID/启动标识回执（Windows 进程创建时间、Linux `/proc` 启动 tick），并用文件锁避免重复执行。网站恢复运行或点击“立即检查”时，可重新拉起已退出的更新进程，根据事务记录回滚，不重发会话消息。如果网站和更新进程都已停止，需要外部重新启动其中一个；没有计划任务在后台拉起。回滚未确认、状态未知时不会开始第二次更新。
 
+新版服务启动时立即检查历史更新备份，之后按现有约 30 分钟周期检查；更新或回滚结束、服务恢复后也检查一次，源码和发行包模式共用此机制。仅删除旧任务的 `runtime-backup`，保留最近两份已完成更新／已确认回滚的备份；当前任务、进行中任务、未知或损坏的任务状态继续保护。存在 `transaction.json` 时暂停全部备份清理。任务状态、日志和失败原因不会随备份删除，最近清理结果记录在 `updates/cleanup.json`。清理失败不影响更新结果或后续更新检查。
+
+程序备份不递归进入 `ShadowCopyDirectory`、`deploy`、`.history-backups`，避免把影子副本和临时副本重复保存。日志、上传、数据、附件目录继续排除；备份及清理均不跟随符号链接或 Windows junction。清理独立加锁，不持有更新工作锁或延长停服阶段。
+
 空闲检查只依据任务的已确认终态，不依据登记时间判断任务结束。`acceptance_unknown`、404/5xx、探测失败都不能当作空闲，原生回执不会为更新而被清除。回滚后仍显示最初的失败原因，并在 `updates/jobs/<任务标识>/failure.json` 保留失败阶段和原因。
 
 用户核实并明确关闭的历史跟踪记录可附加 `maintenance_review`（`kind=historical_tracking`、核对时间和精确匹配的 run/session/turn ID）。原 `acceptance_unknown`、输出和幂等标识保持不变；更新检查及桥接安全关闭仅忽略这条已核对的历史记录，真实运行、排队及未核对记录仍阻塞。Hermes 只有在网关进程存活、全部 Profile 的新鲜状态确认为空闲，且原生接口明确返回 `run_not_found` 时才清除旧的 Web 活跃提示登记；不删除 Hermes 会话或历史。
