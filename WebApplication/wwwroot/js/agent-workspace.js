@@ -1434,7 +1434,15 @@
             async togglePin(target=null) {const session=(target&&target.id)?target:this.selected;this.closeSessionMenu();if(!session?.id)return;try{await api.post(`${base}/sessions/${api.id(session.id)}/pin`,{pinned:!session.pinned});session.pinned=!session.pinned;await this.refreshSessions();}catch(e){this.error=e.message;}},
             async deleteSession(target=null) {const session=(target&&target.id)?target:this.selected;this.closeSessionMenu();if(!session?.id)return;if(!confirm(`删除“${session.title||'此会话'}”？`))return;try{const id=session.id;await api.post(`${base}/sessions/${api.id(id)}/delete`);void historyCache?.remove(id);localStorage.removeItem(receiptKey(id));if(this.selectedId===id){this.selected=null;this.selectedId='';}this.sessions=this.sessions.filter(row=>row.id!==id);if(localStorage.getItem(selectedSessionKey)===id)localStorage.removeItem(selectedSessionKey);this.forgetSessionRoute(id);await this.refreshSessions(false);}catch(e){this.error=e.message;}},
             async forkMessage(message) {if(!this.selectedId||!message.id)return;try{const result=await api.post(`${base}/sessions/${api.id(this.selectedId)}/fork`,{message_id:message.id,fork_id:`web_fork_${newKey().replaceAll('-','')}`});const session=result.session||result;await this.refreshSessions();if(session.id)await this.select(this.sessions.find(s=>s.id===session.id)||session);}catch(e){this.error='分叉结果尚未确认，请先刷新会话列表核对。'+e.message;}},
-            openMessageMenu(event,message) {if(!message?.id||menuHistoryClosing)return;this.sessionMenu=null;this.messageMenu={x:event.clientX,y:event.clientY,message};this.prepareContextMenu(event);},
+            openMessageMenu(event,message) {
+                const selection=window.getSelection?.();
+                if(selection&&!selection.isCollapsed&&selection.toString()&&event.currentTarget&&
+                    Array.from({length:selection.rangeCount},(_,index)=>selection.getRangeAt(index))
+                        .some(range=>range.intersectsNode(event.currentTarget)))return;
+                if(!message?.id||menuHistoryClosing)return;
+                event.preventDefault();
+                this.sessionMenu=null;this.messageMenu={x:event.clientX,y:event.clientY,message};this.prepareContextMenu(event);
+            },
             closeMessageMenu() {if(this.messageMenu)return this.closeContextMenu();},
             openSessionMenu(event,item) {if(!item?.id||menuHistoryClosing)return;this.messageMenu=null;this.sessionMenu={x:event.clientX,y:event.clientY,session:item};this.prepareContextMenu(event);},
             closeSessionMenu() {if(this.sessionMenu)return this.closeContextMenu();},
