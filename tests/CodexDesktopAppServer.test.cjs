@@ -8,7 +8,7 @@ const source = fs.readFileSync(path.join(__dirname, '../WebApplication/Services/
 const bootstrap = source.match(/Bootstrap = """\r?\n([\s\S]*?)\r?\n        """;/)[1]
     .replace('await import(url)', 'await importModule(url)');
 
-async function fixture(state, { legacy = false, error = null, nativeThread = null, readError = null, nativeTurns = null, turnsError = null } = {}) {
+async function fixture(state, { legacy = false, memoScope = false, boundAtom = false, error = null, nativeThread = null, readError = null, nativeTurns = null, turnsError = null } = {}) {
     if (state) state = { rolloutPath: 'home/rollout', ...state };
     const calls = [];
     let disconnected;
@@ -40,8 +40,10 @@ async function fixture(state, { legacy = false, error = null, nativeThread = nul
     }
     const atom = {};
     const manager = { forHost: id => { assert.equal(id, 'local'); return client; } };
-    const scope = { node: {}, get: value => value === atom ? manager : null };
-    const node = { __reactFiber$fixture: { memoizedState: { memoizedState: { current: scope } } } };
+    const binding = { read() {} };
+    const scope = { node: { store: { get: value => { assert.equal(value, binding); return manager; } } },
+        get: value => value === atom ? boundAtom ? binding : manager : null };
+    const node = { __reactFiber$fixture: { memoizedState: { memoizedState: memoScope ? [scope, []] : { current: scope } } } };
     const module = legacy ? {
         __webpack_require__: {
             c: { manager: { exports: { atom } } },
@@ -68,6 +70,23 @@ test('discovers ESM and rspack native managers and invalidates disconnected clie
         assert.equal((await f.call('probe')).available, true);
         f.disconnect();
         assert.equal(f.context.window.__remoteToolDesktopAppServer, undefined);
+    }
+});
+
+test('desktop useMemo scopes and bound atoms prepare and steer through the existing native client', async () => {
+    for (const legacy of [false, true]) for (const memoScope of [false, true]) for (const boundAtom of [false, true]) {
+        const f = await fixture({ rolloutPath: 'home/rollout', turns: [{turnId:'live-turn',status:'inProgress'}] },
+            {legacy,memoScope,boundAtom});
+        assert.equal((await f.call('probe')).available, true);
+        assert.equal((await f.call('prepare')).ready, true);
+        const input = [{type:'text',text:'one follow-up'}];
+        await f.call('thread-follower-steer-turn',{input,clientUserMessageId:'same-message-key'});
+        const writes = f.calls.filter(row=>row.method==='turn/steer');
+        assert.equal(writes.length,1);
+        assert.equal(writes[0].params.expectedTurnId,'live-turn');
+        assert.equal(writes[0].params.clientUserMessageId,'same-message-key');
+        assert.equal(f.calls.some(row=>row.method==='turn/start'),false);
+        assert.equal(f.context.window.__remoteToolDesktopAppServer.revision,5);
     }
 });
 

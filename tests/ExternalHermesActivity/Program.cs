@@ -120,6 +120,22 @@ using (var runDb = new SQLiteConnection(nativeRuns)) {
         "native runs use the configured Hermes directory, not the credentials directory");
 }
 var absentRuns = Path.Combine(root, "absent-runs.db");
+using (var admissions = new SQLiteConnection(path)) {
+    admissions.Execute("CREATE TABLE session_admissions(seq INTEGER,request_id TEXT,target_session_id TEXT,principal_id TEXT,status TEXT)");
+    admissions.Execute("INSERT INTO session_admissions VALUES(1,'lost-run','desktop','api','unknown'),(2,'queued-run','desktop','api','queued'),(3,'foreign','desktop','other','unknown'),(4,'other-session','other','api','unknown')");
+    var candidates = HermesSessionActivity.ReadUnknownRunCandidates(path, "desktop");
+    Check(candidates.SequenceEqual(["lost-run"]), "native unknown blockers are discovered ahead of queued followers within the API session scope");
+    var native = new JsonObject { ["run_id"] = "lost-run", ["session_id"] = "desktop", ["status"] = "unknown", ["admission_id"] = "old-admission", ["execution_generation"] = 5 };
+    var checkedIds = new List<string>();
+    var recovery = await HermesRunRecovery.FindAsync(candidates, "desktop", id => { checkedIds.Add(id); return Task.FromResult<JsonObject?>(native); });
+    Check(recovery?["admission_id"]?.ToString() == "old-admission" && checkedIds.SequenceEqual(["lost-run"]), "candidate discovery is confirmed by the native authenticated run response");
+    Check(HermesRunRecovery.Receipt(native, "other") == null, "another session cannot reuse a recovery receipt");
+    native["execution_generation"] = null;
+    Check(HermesRunRecovery.Receipt(native, "desktop") == null, "missing native generation cannot be guessed");
+    native["execution_generation"] = 5; native["status"] = "terminal";
+    Check(HermesRunRecovery.Receipt(native, "desktop") == null, "a settled turn is not offered for recovery");
+}
+Check(HermesSessionActivity.ReadUnknownRunCandidates(absentRuns, "desktop").Count == 0 && !File.Exists(absentRuns), "unknown-run discovery never creates a database");
 var provenancePath = Path.Combine(root, "message-provenance.db");
 using (var provenance = new SQLiteConnection(provenancePath)) {
     provenance.Execute("CREATE TABLE messages(id INTEGER PRIMARY KEY,role TEXT,display_kind TEXT,display_metadata TEXT)");

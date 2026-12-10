@@ -15,6 +15,7 @@ AssemblyLoadContext.Default.Resolving += (_, name) => {
     return File.Exists(path) ? AssemblyLoadContext.Default.LoadFromAssemblyPath(path) : null;
 };
 var assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(dll);
+if (args.Contains("--hermes-continue-only")) { await HermesSessionContinuationChecks.Run(assembly); return; }
 if (args.Contains("--warmup-only")) { await CodexWarmupRuntimeChecks.Run(assembly); return; }
 if (args.Contains("--schedules-only")) { await ScheduledMessageDispatcherChecks.Run(assembly); return; }
 if (args.Contains("--attachment-bindings-only")) { MessageAttachmentBindingChecks.Run(assembly); return; }
@@ -25,6 +26,7 @@ if (args.Contains("--claude-paths-only")) return;
 await ClaudeConfigurationChecks.Run(assembly);
 await ClaudeBridgeRestartChecks.Run(assembly);
 await HermesSessionCreateChecks.Run(assembly);
+await HermesSessionContinuationChecks.Run(assembly);
 await HermesAttachmentAccessChecks.Run(assembly);
 if (args.Contains("--hermes-create-only")) return;
 var agent = assembly.GetType("RemoteTool.WebApi.Services.Codex.CodexAgent", true)!;
