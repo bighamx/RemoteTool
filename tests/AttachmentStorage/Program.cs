@@ -225,6 +225,43 @@ try {
         Directory.CreateDirectory(Path.GetDirectoryName(other)); File.WriteAllText(other, "another session");
         Check(Media("assistant", "[文件](<" + other + ">)")["attachments"] == null, agent + " a different session's files cannot become deliveries");
 
+        var bulkSession = "bulk-output";
+        var bulkFolder = Path.Combine(store.Folder(bulkSession), "outbox", "run");
+        Directory.CreateDirectory(bulkFolder);
+        var bulkPaths = Enumerable.Range(1, 31).Select(i => Path.Combine(bulkFolder, $"result-{i}.txt")).ToArray();
+        foreach (var file in bulkPaths) File.WriteAllText(file, "generated result");
+        var bulkIds = bulkPaths.Select(file => JsonSerializer.SerializeToNode(store.Metadata(bulkSession, file))["id"].ToString()).ToArray();
+        var delivered = new[] { 1, 10, 30 };
+        var finalText = string.Join("\n", delivered.Select(i => $"[Result](<{bulkPaths[i]}>)"));
+        store.BindGenerated(bulkSession, "70", bulkIds, finalText);
+        var bulkHistory = store.AddMessageAttachments(bulkSession, new JsonObject { ["data"] = new JsonArray(
+            new JsonObject { ["id"] = 70, ["role"] = "assistant", ["content"] = finalText }) }.ToJsonString());
+        Check(bulkHistory["data"][0]["attachments"].AsArray().Select(x => x["id"].ToString()).SequenceEqual(delivered.Select(i => bulkIds[i])),
+            agent + " legacy 31-file outbox receipt binds only three explicit deliveries");
+        var savedBulk = JsonNode.Parse(File.ReadAllText(Path.Combine(store.Folder(bulkSession), ".chuckie-message-attachments.json")));
+        Check(savedBulk["70"].AsArray().Count == 3, agent + " intermediate files are excluded from persisted bindings and forks");
+        var nine = bulkIds.Take(9).ToArray();
+        var nineText = string.Join("\n", bulkPaths.Take(9).Select(file => $"MEDIA:{file}"));
+        store.BindGenerated(bulkSession, "71", nine, nineText);
+        Check(store.AddMessageAttachments(bulkSession, "{\"data\":[{\"id\":71,\"role\":\"assistant\",\"content\":\"generated\"}]}")["data"][0]["attachments"].AsArray().Count == 9,
+            agent + " generated reply bindings have an independent bounded capacity");
+        foreach (var inputKind in new[] { "bind", "codex", "hermes" }) {
+            try {
+                if (inputKind == "bind") store.Bind(bulkSession, "72", nine);
+                else if (inputKind == "codex") store.PrepareCodexRun(Body(bulkSession, nine), "request");
+                else store.PrepareRun(Body(bulkSession, nine), "request");
+                throw new Exception("input upload limit was expanded");
+            } catch (ArgumentException) { Check(true, agent + " user input remains limited to eight: " + inputKind); }
+        }
+        try {
+            store.BindGenerated(bulkSession, "73", Enumerable.Repeat(bulkIds[0], HermesAttachments.MaxGeneratedAttachments + 1).ToArray(), finalText);
+            throw new Exception("unbounded generated receipt accepted");
+        } catch (ArgumentException) { Check(true, agent + " generated binding rejects oversized receipts before file lookups"); }
+        try {
+            store.BindGenerated("other-bulk", "74", bulkIds, finalText);
+            throw new Exception("cross-session receipt accepted");
+        } catch (FileNotFoundException) { Check(!Directory.Exists(store.Folder("other-bulk")), agent + " generated binding retains session isolation without side effects"); }
+
     }
 } finally { if (Directory.Exists(fixture)) Directory.Delete(fixture, true); }
 Console.WriteLine($"Attachment storage checks: {count} passed");

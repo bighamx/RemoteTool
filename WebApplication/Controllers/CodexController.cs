@@ -170,12 +170,24 @@ public sealed class CodexController(CodexBridge bridge, [FromKeyedServices("code
         try { var path = attachments.Resolve(Id(id), Id(fileId)); return PhysicalFile(path, HermesAttachments.Mime(path), enableRangeProcessing: true); }
         catch (FileNotFoundException) { return NotFound(new { message = "附件不存在" }); }
     }
-    [HttpPost("sessions/{id}/messages/{messageId}/attachments")] public IActionResult Bind(string id, string messageId, [FromBody] JsonElement body) {
+    [HttpPost("sessions/{id}/messages/{messageId}/attachments")] public async Task<IActionResult> Bind(string id, string messageId, [FromBody] JsonElement body, CancellationToken ct) {
         if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("ids", out var ids) ||
-            ids.ValueKind != JsonValueKind.Array || ids.EnumerateArray().Any(value => value.ValueKind != JsonValueKind.String))
+            ids.ValueKind != JsonValueKind.Array || ids.GetArrayLength() > HermesAttachments.MaxGeneratedAttachments ||
+            ids.EnumerateArray().Any(value => value.ValueKind != JsonValueKind.String) || !long.TryParse(messageId, out var mid) || mid <= 0)
             return BadRequest(new { message = "无效的消息附件绑定" });
         try {
-            attachments.Bind(Id(id), messageId, ids.EnumerateArray().Select(value => value.GetString()!).ToArray());
+            var session = Id(id);
+            using var upstream = await bridge.SendAsync(HttpMethod.Get, $"sessions/{session}/messages?limit=1&from_id={messageId}", null, ct);
+            var json = await upstream.Content.ReadAsStringAsync(ct);
+            if (!upstream.IsSuccessStatusCode) return new ContentResult { StatusCode = (int)upstream.StatusCode, ContentType = "application/json", Content = json };
+            var message = (JsonNode.Parse(json)?["data"] as JsonArray)?.OfType<JsonObject>()
+                .FirstOrDefault(row => row["id"]?.ToString() == messageId);
+            if (message == null) return Conflict(new { code = "attachment_message_pending", message = "消息尚未同步，附件关联将稍后重试" });
+            var selected = ids.EnumerateArray().Select(value => value.GetString()!).ToArray();
+            if (message["role"]?.ToString() == "assistant")
+                attachments.BindGenerated(session, messageId, selected, message["content"]?.ToString() ?? "");
+            else if (message["role"]?.ToString() == "user") attachments.Bind(session, messageId, selected);
+            else return BadRequest(new { message = "此消息类型不支持附件绑定" });
             return Ok(new { success = true });
         }
         catch (FileNotFoundException) { return NotFound(new { code = "attachment_missing", message = "关联的附件已不存在，消息正文仍可查看" }); }

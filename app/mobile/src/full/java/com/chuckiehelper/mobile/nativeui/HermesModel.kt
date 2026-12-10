@@ -2550,14 +2550,20 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
             if (!bindingOutgoingRuns.add(pending.run)) continue
             try {
             if (!pending.canBind) continue
+            val target = exactFinalAssistant(cachedHistory[session].orEmpty(), pending.item, pending.turn,
+                pending.text, pending.startedAt) ?: continue
+            if (target.serverId <= 0) continue
             var receipt = pending
-            if (receipt.ids.isEmpty() && receipt.messageKey.isNotBlank()) {
+            if (receipt.messageKey.isNotBlank()) {
                 val available = catalog ?: connection.json("$root/sessions/$session/files").array("data").objects()
                     .also { catalog = it }
-                val ids = available.filter { it.optBoolean("outgoing") &&
-                    it.optString("messageKey") == receipt.messageKey }.map { it.getString("id") }
+                // Recompute old persisted receipts too: previous versions captured an
+                // entire outbox and then retried invalid bindings forever.
+                val ids = outgoingMessageFiles(target.text, receipt.messageKey, target.attachments, available)
+                    .map { it.getString("id") }
                 if (ids.isEmpty()) {
-                    if (receipt.discoveryUntil > 0 && System.currentTimeMillis() > receipt.discoveryUntil &&
+                    val hasReferences = extractHermesMedia(target.text).paths.isNotEmpty() || markdownFilePaths(target.text).isNotEmpty()
+                    if ((!hasReferences || receipt.discoveryUntil > 0 && System.currentTimeMillis() > receipt.discoveryUntil) &&
                         outgoingFiles.remove(pending)) saveOutgoingFiles()
                     continue
                 }
@@ -2565,9 +2571,6 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
                 val index = outgoingFiles.indexOf(pending)
                 if (index >= 0) { outgoingFiles[index] = receipt; saveOutgoingFiles() }
             }
-            val target = exactFinalAssistant(cachedHistory[session].orEmpty(), receipt.item, receipt.turn,
-                receipt.text, receipt.startedAt) ?: continue
-            if (target.serverId <= 0) continue
             if (!bindMessageAttachments(session, target.serverId, receipt.ids, connection)) continue
             if (outgoingFiles.remove(receipt)) saveOutgoingFiles()
             if (api === connection) {
@@ -3154,8 +3157,7 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
                         val terminalItem = pendingItemId.takeIf { pendingPhase == "final_answer" &&
                             (!streamGap || terminalText == pendingText) }
                         val completedMessageKey = prefs.getString("runMessageKey", "").orEmpty()
-                        val returned = files.filter { it.optBoolean("outgoing") &&
-                            completedMessageKey.isNotBlank() && it.optString("messageKey") == completedMessageKey }
+                        val returned = outgoingMessageFiles(terminalText, completedMessageKey, emptyList(), files)
                         // Keep the live item and the run receipt until a successful
                         // authoritative read has taken over. A failed read must retry
                         // without hiding the final streamed text.

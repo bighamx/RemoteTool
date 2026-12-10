@@ -249,9 +249,30 @@ public sealed class HermesAttachments
         return JsonSerializer.SerializeToElement(new { input = text.ToString().TrimEnd() });
     }
     private readonly object bindingLock = new();
-    public void Bind(string session, string message, string[] ids)
+    public const int MaxGeneratedAttachments = 128;
+    public void Bind(string session, string message, string[] ids) => BindCore(session, message, ids, 8);
+
+    public void BindGenerated(string session, string message, string[] ids, string content)
     {
-        if (!long.TryParse(message, out var mid) || mid <= 0 || ids.Length > 8) throw new ArgumentException("无效的消息附件绑定");
+        ValidateBinding(message, ids, MaxGeneratedAttachments);
+        var requested = ids.Distinct().Select(id => (Id: id, Path: Resolve(session, id))).ToArray();
+        var comparison = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var references = AssistantMediaPaths.Read(content).ToHashSet(comparison);
+        // Legacy clients submitted every file in a run's outbox, including intermediate
+        // files. Explicit delivery references define what belongs to the final reply.
+        var selected = requested.Where(file => references.Count == 0 || references.Contains(Path.GetFullPath(file.Path)))
+            .Select(file => file.Id).ToArray();
+        if (ids.Length > 0 && selected.Length == 0) return;
+        BindCore(session, message, selected, MaxGeneratedAttachments);
+    }
+
+    private static void ValidateBinding(string message, string[] ids, int maximum)
+    {
+        if (!long.TryParse(message, out var mid) || mid <= 0 || ids.Length > maximum) throw new ArgumentException("无效的消息附件绑定");
+    }
+    private void BindCore(string session, string message, string[] ids, int maximum)
+    {
+        ValidateBinding(message, ids, maximum);
         foreach (var id in ids) Resolve(session, id);
         lock (bindingLock)
         {
