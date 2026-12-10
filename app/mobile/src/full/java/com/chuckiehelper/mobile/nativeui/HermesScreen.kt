@@ -148,6 +148,13 @@ private fun HermesProfileScreen(api: NativeApi, deviceId: String, agent: String,
     var handoverSession by remember { mutableStateOf<JSONObject?>(null) }
     var models by remember { mutableStateOf(false) }
     var permissionsDialog by remember(model.selectedId) { mutableStateOf(false) }
+    var confirmHermesRecovery by remember(model.selectedId) { mutableStateOf<JSONObject?>(null) }
+    confirmHermesRecovery?.let { receipt ->
+        AlertDialog(onDismissRequest = { confirmHermesRecovery = null }, title = { Text("恢复 Hermes 会话") },
+            text = { Text("上一次执行可能已产生操作结果，请先核对历史。确认旧轮次已中断后，将解除阻塞并继续已排队的消息；不会重发旧消息。") },
+            confirmButton = { TextButton(onClick = { confirmHermesRecovery = null; model.recoverHermesRun(receipt) }) { Text("确认中断并恢复") } },
+            dismissButton = { TextButton(onClick = { confirmHermesRecovery = null }) { Text("取消") } })
+    }
     var accessMode by remember(model.selectedId, api.base) { mutableStateOf("default") }
     LaunchedEffect(model.selectedId, list, api.base) {
         val id = model.selectedId
@@ -486,6 +493,19 @@ private fun HermesProfileScreen(api: NativeApi, deviceId: String, agent: String,
                 TextButton(onClick = { confirmedClaudeActivity = model.claudeTakeoverSnapshot; confirmedTakeoverMessage = model.claudeTakeoverDescription; takeover = true }) { Text("中断并接管") }
             }
         }
+        if (!displayList && model.hermesRecovery != null) {
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("上一次执行结果待确认", style = MaterialTheme.typography.titleSmall)
+                    Text("网关中断后，旧轮次阻塞了后续消息。请核对历史，再确认旧轮次已中断。", style = MaterialTheme.typography.bodySmall)
+                    if (model.canRecoverHermesRun) {
+                        TextButton(enabled = !model.hermesRecoveryBusy, onClick = {
+                            confirmHermesRecovery = model.hermesRecovery?.let { JSONObject(it.toString()) }
+                        }) { Text(if (model.hermesRecoveryBusy) "正在恢复…" else "确认中断并恢复会话") }
+                    } else Text("当前服务端未提供完整恢复信息，请升级或核对网关状态。", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
         model.error?.let { rawError ->
             // 引导卡片已经把「未安装/未接入」讲清楚，这里不再重复同一条信息。
             if (setupVisible && setupRelatedFailure(rawError)) return@let
@@ -771,10 +791,10 @@ private fun HermesProfileScreen(api: NativeApi, deviceId: String, agent: String,
                                         Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                        if (model.hermesRecovery == null) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            model.executionState,
+                                            if (model.hermesRecovery != null) "上轮结果待确认" else model.executionState,
                                             Modifier.weight(1f),
                                             style = MaterialTheme.typography.labelLarge,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -800,7 +820,7 @@ private fun HermesProfileScreen(api: NativeApi, deviceId: String, agent: String,
                                             modifier = Modifier.height(32.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) { Text("中断并接管", maxLines = 1) }
                                     }
                                 }
-                                if (!model.requestingCompaction) RunTimers(model.executionKey, model.executionTiming,
+                                if (!model.requestingCompaction && model.hermesRecovery == null) RunTimers(model.executionKey, model.executionTiming,
                                     responseLabel = if (model.runId == null) "距上次已保存响应" else "距上次响应", compacting = model.executionCompacting)
                                 if (model.executionCompacting) {
                                     LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
@@ -1069,7 +1089,7 @@ private fun HermesProfileScreen(api: NativeApi, deviceId: String, agent: String,
                     }
                     val canSend =
                         (model.selectedId != null || model.draft.trim().startsWith("/")) &&
-                            !model.submitting &&
+                            !model.submitting && model.hermesRecovery == null &&
                             !model.uploading && !(agent == "claude" && model.claudeUnresolvedRun != null) &&
                             (model.draft.isNotBlank() || model.pendingFiles.isNotEmpty())
                     Surface(

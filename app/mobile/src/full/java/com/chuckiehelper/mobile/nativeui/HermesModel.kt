@@ -617,6 +617,42 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
 
     var state by mutableStateOf("就绪")
         private set
+    var hermesRecovery by mutableStateOf<JSONObject?>(null)
+        private set
+    var hermesRecoveryBusy by mutableStateOf(false)
+        private set
+    val canRecoverHermesRun get() = agent == "hermes" && supportsFeature("run_unknown_resolution") &&
+        hermesRecovery?.let { run -> run.optString("session_id") == selectedId && run.optString("status") == "unknown" &&
+            listOf("run_id", "admission_id").all { run.optString(it).matches(Regex("[a-zA-Z0-9_-]{1,160}")) } &&
+            run.opt("execution_generation") is Number && run.optLong("execution_generation") > 0 } == true
+
+    internal fun observeHermesRecovery(result: JSONObject) {
+        if (agent != "hermes") return
+        val unknown = result.optJSONObject("blocked_by") ?: result.takeIf { it.optString("status") == "unknown" }
+        hermesRecovery = unknown?.takeIf { it.optString("session_id") == selectedId }?.let { JSONObject(it.toString()) }
+    }
+
+    fun recoverHermesRun(receipt: JSONObject) = viewModelScope.launch {
+        if (hermesRecoveryBusy || !canRecoverHermesRun) return@launch
+        val live = hermesRecovery ?: return@launch
+        if (listOf("run_id", "admission_id", "execution_generation").any { receipt.opt(it) != live.opt(it) }) return@launch
+        val session = selectedId ?: return@launch
+        val connection = api
+        hermesRecoveryBusy = true
+        try {
+            val result = connection.json("$root/runs/${q(receipt.getString("run_id"))}/resolve-unknown",
+                obj("admission_id" to receipt.getString("admission_id"), "execution_generation" to receipt.getLong("execution_generation")))
+            if (result.optString("status") != "terminal" || result.optString("admission_id") != receipt.getString("admission_id") ||
+                result.optLong("execution_generation") != receipt.getLong("execution_generation")) throw IOException("未收到对应旧轮次的结束确认")
+            if (selectedId != session || api !== connection) return@launch
+            hermesRecovery = null; state = "正在恢复会话"
+            // Let the normal terminal/history reconciliation retain any uncommitted live text.
+            if (runId != null) watch() else attachServerActiveRun(session, required = true)
+            loadHistory(session)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { if (selectedId == session && api === connection) setError(session, "恢复结果待核对：${connectionFailureMessage(error)}。请刷新核对，勿重发原消息。") }
+        finally { hermesRecoveryBusy = false }
+    }
 
     var error: String?
         get() = conversationUi.entry(selectedId).error
@@ -1381,6 +1417,7 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
     fun bind(value: NativeApi) {
         if (this::api.isInitialized && api.base == value.base) return
         cancelRecovery()
+        hermesRecovery = null
         accountReadEpoch++
         sessionSearchEpoch++; sessionSearchJob?.cancel()
         sessionSearchResults = emptyList(); sessionSearchLoading = false; sessionSearchError = null; sessionSearchHasMore = false
@@ -2134,6 +2171,7 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
 
     fun select(session: JSONObject) {
         cancelRecovery()
+        hermesRecovery = null
         val id = session.getString("id")
         val opening = ++openingGeneration
         filesReadEpoch++; filesReadJob?.cancel(); filesReadJob = null; filesRefreshPending = false
@@ -2252,6 +2290,7 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
         try {
             val result = prefetched?.takeIf { it.has("run_id") } ?: connection.json("$root/sessions/${q(id)}/active-run")
             if (selectedId != id || api !== connection || generation != openingGeneration) return
+            observeHermesRecovery(result)
             activeRunCheckSession = id; activeRunCheckedAt = activityClock()
             val serverRun = result.optString("run_id").takeIf { it.isNotBlank() && it != "null" }
             // App 被杀或网关重启后本地恢复的 run 可能早已不存在。不核对就会一直按「执行中」
@@ -2267,12 +2306,12 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
             }
             if (runId != null) return
             if (serverRun == null) return
-            if (result.optString("status") !in setOf("started", "submitting", "running", "queued", "stopping", "waiting_for_approval", "waiting")) return
+            if (result.optString("status") !in setOf("started", "submitting", "running", "queued", "stopping", "waiting_for_approval", "waiting", "unknown")) return
             startRunTiming(serverRun, result)
             runId = serverRun; runSession = id
             seq = -1; events = emptyList(); eventCount = 0; approval = null; pendingText = ""; pendingMessageUid = null
             prefs.edit().putString("run", serverRun).putString("runSession", id).apply()
-            state = statusLabel(result.optString("status"))
+            state = if (hermesRecovery != null) "上轮结果待确认" else statusLabel(result.optString("status"))
             runVerifiedAt = activityClock(); activityNow = runVerifiedAt
             noteRunActivity(id, result, runVerifiedAt)
             saveRuns(); watch()
@@ -2724,6 +2763,7 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
     fun send(): Boolean = sendInput(draft.trim().ifBlank { if (pendingFiles.isNotEmpty()) "请查看附件" else "" })
 
     private fun sendInput(input: String, questionId: String? = null, hermesExternalVerified: Boolean = false): Boolean {
+        if (hermesRecovery != null) { error = "请先核对并恢复上一次执行，再发送新消息"; return false }
         val session = selectedId ?: return false
         if (isClaude && claudeUnresolvedRun != null) { error = "请先核对上次任务结果并确认后再继续"; return false }
         if (messageActionBusy) { error = "请等待消息操作完成"; return false }
@@ -3057,23 +3097,17 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
                     statusRecovering = false
                     if (error == readConnectionError) error = null
                     readConnectionError = null
-                    // 网关重启会让进行中的一轮变成 status=unknown：服务端此后拒绝该会话的所有新输入
-                    // （发送/停止都报 unknown_execution）。这里主动确认丢弃，会话才能继续。
-                    if (result.optString("status") == "unknown") {
-                        runCatching { connection.json("$root/runs/$id/resolve-unknown", obj()) }
-                        if (runId == id) {
-                            finishReasoning(id)
-                            clearRunTracking(watchedSession, id)
-                            setError(watchedSession, "上一次执行在网关重启时中断，已丢弃该任务；现在可以继续发送消息。")
-                            loadHistory(watchedSession)
-                        }
-                        return@launch
+                    observeHermesRecovery(result)
+                    if (agent == "hermes" && result.optString("status") == "unknown") {
+                        state = "上轮结果待确认"
+                        delay(2000)
+                        continue
                     }
                     noteRunActivity(watchedSession, result, requestedAt)
                     runVerifiedAt = requestedAt
                     runTurnId = result.optString("turn_id").takeIf { it.isNotBlank() && it != "null" }
                     startRunTiming(id, result)
-                    state = if (stoppingRunId == id && result.optString("status") in setOf("started", "submitting", "running", "queued", "stopping", "waiting_for_approval", "waiting")) "正在停止"
+                    state = if (hermesRecovery != null) "上轮结果待确认" else if (stoppingRunId == id && result.optString("status") in setOf("started", "submitting", "running", "queued", "stopping", "waiting_for_approval", "waiting")) "正在停止"
                         else if (result.optString("kind") == "compact" && result.optString("status") == "started") "正在压缩上下文" else statusLabel(result.optString("status"))
                     approval = result.optJSONObject("approval")
                     if (result.optString("status") in setOf("started", "running", "stopping", "waiting_for_approval", "waiting")) {
