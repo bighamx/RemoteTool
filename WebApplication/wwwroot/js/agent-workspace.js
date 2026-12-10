@@ -104,7 +104,7 @@
             showCreateDialog: false, createTitle: '', createProjectId: '', createMode: 'existing', createRoot: '', createRoots: [], createProjectName: '', createProjectSearch: '', createBrowser: false, createBrowserPath: '', createBrowserDirs: [], createBrowserLoading: false, createBrowserError: '', createBrowserNew: '', createBrowserMkdir: false, creating: false, createError: '', showEditDialog: false, editText: '', editTarget: null, editFiles: [], editing: false, editError: '', messageMenu: null, sessionMenu: null,
             reasoningRun: null, reasoningEnded: false, reasoningSegmentId: null, reasoningIndex: 0, reasoningStartedAt: 0,
             runTiming: {}, runTimingDirty: false, runNow: Date.now(), runClockTimer: null,
-            liveSegments: [], liveTools: [], streamRun: null, streamSeq: 0, streamConnected: false, streamGone: false, toolTimer: null, externalRunning: false, externalActivity: null, toolsCollapsed: true, apiServer: null, enablingApiServer: false,
+            liveSegments: [], liveTools: [], streamRun: null, streamSeq: 0, streamConnected: false, streamGone: false, toolTimer: null, externalRunning: false, externalActivity: null, toolsCollapsed: true, apiServer: null, enablingApiServer: false, hermesRecovery:null, hermesRecoveryBusy:false, hermesRecoverySupported:false, showHermesRecoveryConfirm:false, hermesRecoveryConfirmation:null,
             // 思考过程显示开关: 输入框左侧菜单里切换, 记在 localStorage。
             showReasoning: localStorage.getItem('remotetool:web:showReasoning') !== '0' }),
         computed: {adminProviderEditing() { return !!(this.adminProvider?.slug || this.adminProvider?.id); },
@@ -134,7 +134,7 @@
             agentName() { return ({codex:'Codex',hermes:'Hermes',claude:'Claude Code'})[this.agent]; },
             agentIcon() { return ({codex:'/icons/codex.png',hermes:'/icons/hermes.svg',claude:'/icons/claude-color.svg'})[this.agent]; },
             // External ownership and unresolved Claude results prevent another send.
-            sendBlocked() { return this.uploading || this.externalRunning && this.agent!=='hermes' || this.agent==='claude' && !!this.selected?.unresolved_run; },
+            sendBlocked() { return !!this.hermesRecovery || this.uploading || this.externalRunning && this.agent!=='hermes' || this.agent==='claude' && !!this.selected?.unresolved_run; },
             // 上下文条上的模型徽标：像 App 一样显示当前模型 + 推理强度，点击打开会话信息侧栏。
             modelChipLabel() {
                 const model=this.readModelSelection(this.selected).model||'默认模型';
@@ -265,7 +265,7 @@
                 }
                 return out;
             },
-            statusText() { if (this.activeRun) return ({starting:'正在启动',submitting:'正在提交',running:'正在执行',waiting:'等待确认',waiting_for_approval:'等待确认',stopping:'正在停止'})[this.runStatus] || this.runStatus || '正在执行'; if(this.externalRunning)return this.agent==='claude'?(this.externalActivity?.external_status==='busy'?'电脑上正在执行':'电脑占用中'):this.externalActivity?.kind==='compact'?'其他客户端正在压缩上下文':'其他客户端正在执行'; const value=this.selected?.status; return (typeof value==='object'?value?.type:value) || '空闲'; },
+            statusText() { if(this.hermesRecovery)return '上轮结果待确认'; if (this.activeRun) return ({starting:'正在启动',submitting:'正在提交',running:'正在执行',waiting:'等待确认',waiting_for_approval:'等待确认',stopping:'正在停止'})[this.runStatus] || this.runStatus || '正在执行'; if(this.externalRunning)return this.agent==='claude'?(this.externalActivity?.external_status==='busy'?'电脑上正在执行':'电脑占用中'):this.externalActivity?.kind==='compact'?'其他客户端正在压缩上下文':'其他客户端正在执行'; const value=this.selected?.status; return (typeof value==='object'?value?.type:value) || '空闲'; },
             runTimers() {
                 const activity=this.externalRunning?this.externalActivity:null;
                 const compacting=activity&&(activity.kind==='compact'||['context compression started','context compression in progress'].includes(activity.activity_text));
@@ -321,6 +321,33 @@
             }
         },
         methods: {
+            canRecoverHermesRun() {
+                const run=this.hermesRecovery;
+                return this.agent==='hermes' && this.hermesRecoverySupported && run?.session_id===this.selectedId &&
+                    /^[a-zA-Z0-9_-]{1,160}$/.test(run?.run_id||'') && /^[a-zA-Z0-9_-]{1,160}$/.test(run?.admission_id||'') &&
+                    run?.status==='unknown' && Number.isSafeInteger(run?.execution_generation) && run.execution_generation>0;
+            },
+            openHermesRecovery() {
+                if(this.hermesRecoveryBusy||!this.canRecoverHermesRun())return;
+                this.hermesRecoveryConfirmation={...this.hermesRecovery};this.showHermesRecoveryConfirm=true;
+            },
+            async recoverHermesRun() {
+                if(this.hermesRecoveryBusy||!this.showHermesRecoveryConfirm)return;
+                if(!this.canRecoverHermesRun()){this.showHermesRecoveryConfirm=false;this.error='执行状态已变化，请刷新核对后再恢复。';return;}
+                const receipt={...this.hermesRecoveryConfirmation},id=this.selectedId,epoch=this.epoch;
+                this.showHermesRecoveryConfirm=false;
+                if(['run_id','admission_id','execution_generation'].some(key=>receipt[key]!==this.hermesRecovery[key])){this.error='执行状态已变化，请刷新核对后再恢复。';return;}
+                this.hermesRecoveryBusy=true;
+                try {
+                    const result=await api.post(`${base}/runs/${api.id(receipt.run_id)}/resolve-unknown`,{admission_id:receipt.admission_id,execution_generation:receipt.execution_generation});
+                    if(result.status!=='terminal'||result.admission_id!==receipt.admission_id||result.execution_generation!==receipt.execution_generation)
+                        throw new Error('未收到对应旧轮次的结束确认');
+                    if(this.selectedId!==id||this.epoch!==epoch)return;
+                    this.hermesRecovery=null;this.activeRun=null;this.stopEventStream();
+                    await this.loadStatus(epoch);await this.loadHistory(epoch);
+                } catch(error) {if(this.selectedId===id&&this.epoch===epoch)this.error=`恢复未确认：${error.message}。请刷新核对，勿重发原消息。`;}
+                finally {this.hermesRecoveryBusy=false;}
+            },
             readableAgentError(message) {
                 if(/workspace routing discovery/i.test(message))return '服务端无法连接 Codex 工作空间路由，请检查服务端网络和代理。';
                 if(/usage limit/i.test(message))return 'Codex 账号用量已达上限，请切换工作空间、等待额度恢复或查看可用重置。';
@@ -1058,8 +1085,8 @@
             },
             async loadCapabilities() {
                 if(this.agent==='codex')return;
-                try{const result=await api.get(`${base}/capabilities`);if(this.agent==='claude')this.claudeProvidersSupported=result.features?.providers===true;else{this.apiServer=result.api_server||null;this.hermesArchivedSupported=result.chuckie_features?.archived_sessions===true;}}
-                catch{if(this.agent==='claude')this.claudeProvidersSupported=false;else{this.apiServer=null;this.hermesArchivedSupported=false;}}
+                try{const result=await api.get(`${base}/capabilities`);if(this.agent==='claude')this.claudeProvidersSupported=result.features?.providers===true;else{this.hermesRecoverySupported=result.chuckie_features?.run_unknown_resolution===true;this.apiServer=result.api_server||null;this.hermesArchivedSupported=result.chuckie_features?.archived_sessions===true;}}
+                catch{if(this.agent==='claude')this.claudeProvidersSupported=false;else{this.apiServer=null;this.hermesArchivedSupported=false;this.hermesRecoverySupported=false;}}
             },
             async enableApiServer(restart=false) {if(this.agent!=='hermes'||this.enablingApiServer)return;
                 if(restart&&!confirm('将修改本机 Hermes 的 .env 并重启 Hermes 网关。正在运行的 Hermes 会话会被中断。继续？'))return;
@@ -1078,6 +1105,7 @@
                         let run;
                         try {run=runDoc||await api.get(`${base}/runs/${api.id(runId)}`);} catch(error){if(error.status!==404)throw error;run={status:'missing'};}
                         if(!current())return;
+                        if(this.agent==='hermes')this.hermesRecovery=run.blocked_by||(run.status==='unknown'?run:null);
                         if(terminal.has(run.status)||run.status==='missing'){
                             this.finishReasoning(runId);this.stopEventStream();this.liveSegments.forEach(s=>s.complete=true);this.activeRun=null;this.approval=null;this.runStatus=run.status;
                             await this.loadHistory(epoch);
@@ -1088,7 +1116,7 @@
                             this.ensureEventStream(runId,run);return;
                         }
                     }
-                    this.stopEventStream();this.activeRun=null;this.approval=null;
+                    this.stopEventStream();this.activeRun=null;this.approval=null;this.hermesRecovery=null;
                     const activity=activityState||await api.get(`${base}/sessions/${api.id(id)}/activity`);
                     if(!current())return;
                     const wasExternalRunning=this.externalRunning;
@@ -1724,7 +1752,7 @@
         },
         created() { this.loadProfiles(); },
         unmounted() { this.resetReasoning();clearTimeout(adminTimer);window.removeEventListener('beforeunload',this.guardAdminUnload); },
-        watch: {adminOpen() {this.clearFileDrag();this.syncAdminClass();}, sessionsOpen() {this.clearFileDrag();this.syncMobileShell();}, inspectorOpen(value) {if(value){this.loadModels();this.loadClaudeUsage();}}, selectedId() { this.clearFileDrag();this.schedules=[];this.claudeUsage=null;this.customModelInput=false;this.modelsLoading=false;this.modelSaveError='';this.modelNotice='';this.schedulesLoading=false;this.schedulesError='';this.showScheduleHistory=false; }, draft(value) {if(this.selectedId)localStorage.setItem(draftKey(this.selectedId),value);this.$nextTick(()=>this.resizeComposer());}, attachments: {deep:true,handler(value){if(agent==='hermes'&&this.selectedId)localStorage.setItem(draftFilesKey(this.selectedId),JSON.stringify(value));}}, dialog(value) {if(!value?.activeTools&&this.toolTimer){clearInterval(this.toolTimer);this.toolTimer=null;}} },
+        watch: {adminOpen() {this.clearFileDrag();this.syncAdminClass();}, sessionsOpen() {this.clearFileDrag();this.syncMobileShell();}, inspectorOpen(value) {if(value){this.loadModels();this.loadClaudeUsage();}}, selectedId() { this.hermesRecovery=null;this.showHermesRecoveryConfirm=false;this.hermesRecoveryConfirmation=null;this.clearFileDrag();this.schedules=[];this.claudeUsage=null;this.customModelInput=false;this.modelsLoading=false;this.modelSaveError='';this.modelNotice='';this.schedulesLoading=false;this.schedulesError='';this.showScheduleHistory=false; }, draft(value) {if(this.selectedId)localStorage.setItem(draftKey(this.selectedId),value);this.$nextTick(()=>this.resizeComposer());}, attachments: {deep:true,handler(value){if(agent==='hermes'&&this.selectedId)localStorage.setItem(draftFilesKey(this.selectedId),JSON.stringify(value));}}, dialog(value) {if(!value?.activeTools&&this.toolTimer){clearInterval(this.toolTimer);this.toolTimer=null;}} },
         mounted() {this.runClockTimer=setInterval(()=>this.updateRunClock(),1000);this.syncAdminClass();this.loadAgentSetup();mobileQuery=window.matchMedia?.(mobileMedia);mobileQuery?.addEventListener('change',this.onMobileLayoutChange);this.syncMobileShell();void this.refreshSessions().finally(()=>{this.loadCapabilities();this.loadCurrentUsage();});this.usageTimer=setInterval(()=>{if(document.visibilityState==='visible'&&this.workspaceVisible())this.loadCurrentUsage();},60000);window.addEventListener('click',this.closeMessageMenu);window.addEventListener('click',this.closeSessionMenu);document.addEventListener('click',this.closeSessionMenus,true);window.addEventListener('keydown',this.escapeMessageMenu);window.addEventListener('dragend',this.clearFileDrag);window.addEventListener('blur',this.clearFileDrag);window.addEventListener('popstate',this.onContextMenuPopState);window.addEventListener('workspace-route-change',this.onWorkspaceRouteChange);if(window.ResizeObserver&&this.$refs.timeline){timelineResizeObserver=new ResizeObserver(()=>this.queueFollowLatest());timelineResizeObserver.observe(this.$refs.timeline.firstElementChild||this.$refs.timeline);}this.timer=setInterval(()=>{if(document.visibilityState!=='visible'||!this.workspaceVisible())return;if(Date.now()-this.sessionStatusRefreshAt>=20000)this.refreshSessionStatuses();if(this.showWorkspaceDialog)this.loadWorkspaceWarmup();if(this.selectedId){this.loadSchedules();this.loadStatus();if(!this.streamConnected||this.streamGone||this.liveSegments.some(segment=>segment.complete))this.loadHistory();}},10000);},
         beforeUnmount() {++setupReadVersion;clearTimeout(setupTimer);this.saveRunTiming();clearInterval(this.runClockTimer);mobileQuery?.removeEventListener('change',this.onMobileLayoutChange);this.stopEventStream();timelineResizeObserver?.disconnect();timelineResizeObserver=null;if(this.scrollFrame!==null)cancelAnimationFrame(this.scrollFrame);clearInterval(this.timer);clearInterval(this.usageTimer);clearInterval(this.toolTimer);window.removeEventListener('click',this.closeMessageMenu);window.removeEventListener('click',this.closeSessionMenu);document.removeEventListener('click',this.closeSessionMenus,true);window.removeEventListener('keydown',this.escapeMessageMenu);window.removeEventListener('dragend',this.clearFileDrag);window.removeEventListener('blur',this.clearFileDrag);window.removeEventListener('popstate',this.onContextMenuPopState);window.removeEventListener('workspace-route-change',this.onWorkspaceRouteChange);}
     });

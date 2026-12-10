@@ -59,6 +59,9 @@ public sealed class HermesManagement(IConfiguration configuration)
         await operationGate.WaitAsync(timeout.Token);
         try
         {
+            if (OperatingSystem.IsWindows() && RemoteControl.InteractiveProcessLauncher.IsRunningInSession0 &&
+                action == "message_action" && body?.GetProperty("operation").GetString() == "rewind")
+                return await HermesInteractiveAction.Invoke(python, script, source, home, action, body, timeout.Token);
             var start = new ProcessStartInfo(python) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = source,
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };

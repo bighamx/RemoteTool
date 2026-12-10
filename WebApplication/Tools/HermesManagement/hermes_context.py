@@ -1,10 +1,31 @@
 """Read context metadata from the selected endpoint without changing native config."""
 import json
+from contextlib import contextmanager
 import os
 import threading
 import time
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+
+@contextmanager
+def open_context_reader():
+    """Use the same read-only storage projection as Hermes' native session viewer."""
+    try:
+        from persistence_assembly import open_persistence_reader
+        from hermes_cli.gateway_session_store import SurfaceLabelReader
+    except ImportError:
+        # Older Hermes versions still expose the complete read API on SessionDB.
+        from hermes_state import SessionDB
+        db = SessionDB(read_only=True)
+        try:
+            yield db
+        finally:
+            db.close()
+        return
+    from hermes_constants import get_hermes_home
+    with open_persistence_reader(get_hermes_home()) as store:
+        yield SurfaceLabelReader(store)
 
 
 def positive_limit(value):

@@ -14,13 +14,15 @@ internal sealed class CodexDesktopAppServer
     internal const string Bootstrap = """
         (async () => {
             const key = '__remoteToolDesktopAppServer';
-            if (window[key]?.revision === 4) return true;
+            if (window[key]?.revision === 5) return true;
             let scope;
             for (const node of document.querySelectorAll('[data-app-action-sidebar-thread-id], [data-codex-composer-root], main, aside')) {
                 const fiberKey = Object.getOwnPropertyNames(node).find(name => name.startsWith('__reactFiber$'));
                 for (let fiber = node[fiberKey], depth = 0; fiber && depth < 40; fiber = fiber.return, depth++) {
                     for (let hook = fiber.memoizedState, index = 0; hook && index < 64; hook = hook.next, index++) {
-                        const candidate = hook.memoizedState?.current;
+                        // Desktop may keep its scope in useRef or useMemo's [value, deps].
+                        const candidate = [hook.memoizedState?.current, hook.memoizedState?.[0]]
+                            .find(value => value?.node && typeof value.get === 'function');
                         if (candidate && typeof candidate.get === 'function' && candidate.node) { scope = candidate; break; }
                     }
                     if (scope) break;
@@ -33,7 +35,12 @@ internal sealed class CodexDesktopAppServer
                 for (const atom of Object.values(exports || {})) {
                     if (!atom || !['object', 'function'].includes(typeof atom)) continue;
                     let manager;
-                    try { manager = scope.get(atom); } catch { continue; }
+                    try {
+                        manager = scope.get(atom);
+                        // Newer scopes return an already-bound Jotai atom for this resource.
+                        if (typeof manager?.read === 'function' && typeof scope.node?.store?.get === 'function')
+                            manager = scope.node.store.get(manager);
+                    } catch { continue; }
                     if (typeof manager?.forHost === 'function') { client = manager.forHost('local'); return true; }
                 }
                 return false;
@@ -130,7 +137,7 @@ internal sealed class CodexDesktopAppServer
                     return { failed: true, rejected: error?.delivery?.stage === 'not-sent', message: String(error?.message || error) };
                 }
             };
-            window[key].revision = 4;
+            window[key].revision = 5;
             client.onRpcBroken(() => { delete window[key]; });
             return true;
         })()

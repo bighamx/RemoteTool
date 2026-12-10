@@ -29,6 +29,7 @@ public sealed class HermesController(HermesBridge bridge, HermesManagement manag
             else result["channel"] = false;
         } catch (Exception error) when (error is HermesSetupRequired or InvalidOperationException or HttpRequestException or IOException) { result["channel"] = false; }
         result["chuckie_features"] = new System.Text.Json.Nodes.JsonObject { ["attachment_steering"] = true, ["external_session_activity"] = true, ["message_actions"] = true, ["archived_sessions"] = true };
+        result["chuckie_features"]!["run_unknown_resolution"] = result["features"]?["run_unknown_resolution"]?.DeepClone() ?? JsonValue.Create(false);
         // The loopback API Server is a separate switch in the user's .env and can be off
         // while the channel is reachable. Surface it so clients can prompt instead of
         // silently losing the ability to address runs owned by other clients.
@@ -405,6 +406,7 @@ public sealed class HermesController(HermesBridge bridge, HermesManagement manag
             return Conflict(new { message = "请先等待任务结束再编辑", code = "session_running", delivery = "rejected" });
         try {
             var result = JsonNode.Parse((await management.Invoke("message_action", JsonSerializer.SerializeToElement(request), ct)).GetRawText())!.AsObject();
+            if (result["delivery"]?.ToString() == "unknown") return StatusCode(502, new { message = result["error"]?.ToString(), code = "message_action_unknown", delivery = "unknown" });
             if (result["error"]?.ToString() is string failure) return Conflict(new { message = failure, code = "message_action_rejected", delivery = "rejected" });
             result.Remove("message_id_map");
             return Ok(result);
@@ -526,6 +528,8 @@ public sealed class HermesController(HermesBridge bridge, HermesManagement manag
                 await WriteUpstreamError(payload, upstream.StatusCode, ct);
                 return;
             }
+            // Web/App 共用此入口。接收成功后再取消原生归档，查看历史不会改变归档状态。
+            await HermesSessionContinuation.RestoreAsync(bridge, body, payload, ct);
             // 登记「会话当前活跃 run」供多端共享（平板打开同一会话可挂载实时进度）。
             try
             {
@@ -559,6 +563,7 @@ public sealed class HermesController(HermesBridge bridge, HermesManagement manag
     /// <summary>返回当前活跃 run 的完整文档；无活跃 run 时返回 null。供 /active-run 与 /overview 共用。</summary>
     private async Task<JsonObject?> ActiveRunAsync(string sessionId, CancellationToken ct)
     {
+        var blocked = await UnknownRunAsync(sessionId, ct);
         var registered = runs.Query(HermesProfileScope.AgentKey, sessionId);
         var candidates = new[] { registered }.Concat(activity.ActiveRunCandidates(sessionId))
             .Where(run => !string.IsNullOrEmpty(run)).Distinct();
@@ -585,14 +590,32 @@ public sealed class HermesController(HermesBridge bridge, HermesManagement manag
             if (owner != sessionId || state is "completed" or "failed" or "cancelled" or "interrupted" or "acceptance_unknown") {
                 runs.Clear(HermesProfileScope.AgentKey, sessionId, runId); continue;
             }
-            if (state is not ("started" or "submitting" or "queued" or "running" or "stopping" or "waiting_for_approval")) continue;
+            if (state is not ("started" or "submitting" or "queued" or "running" or "stopping" or "waiting_for_approval" or "unknown")) continue;
+            if (state == "queued" && blocked != null) run["blocked_by"] = blocked.DeepClone();
             if (registered != runId) runs.Register(HermesProfileScope.AgentKey, sessionId, runId);
             return run;
         }
-        return null;
+        return blocked;
     }
+    private Task<JsonObject?> UnknownRunAsync(string sessionId, CancellationToken ct) =>
+        HermesRunRecovery.FindAsync(activity.UnknownRunCandidates(sessionId), sessionId, async id => {
+            using var response = await bridge.SendAsync(HttpMethod.Get, $"v1/runs/{Id(id)}", null, null, ct);
+            if (response.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden) return null;
+            if (!response.IsSuccessStatusCode) throw new IOException("无法核对 Hermes 上一轮执行状态");
+            return JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)) as JsonObject;
+        });
     [HttpGet("runs/{id}")] public async Task Status(string id, CancellationToken ct) {
-        if (!Id(id).StartsWith("hcompact_")) { await Forward(HttpMethod.Get, $"v1/runs/{id}", null, null, ct); return; }
+        if (!Id(id).StartsWith("hcompact_")) {
+            using var upstream = await bridge.SendAsync(HttpMethod.Get, $"v1/runs/{id}", null, null, ct);
+            var payload = await upstream.Content.ReadAsStringAsync(ct);
+            if (upstream.IsSuccessStatusCode && JsonNode.Parse(payload) is JsonObject run && run["status"]?.ToString() == "queued" &&
+                run["session_id"]?.ToString() is string sessionId && Regex.IsMatch(sessionId, "^[a-zA-Z0-9_-]{1,160}$")) {
+                if (await UnknownRunAsync(sessionId, ct) is { } blocked) run["blocked_by"] = blocked;
+                payload = run.ToJsonString();
+            }
+            Response.StatusCode = (int)upstream.StatusCode; Response.ContentType = "application/json";
+            await Response.WriteAsync(payload, ct); return;
+        }
         try { await Response.WriteAsJsonAsync(compaction.Status(id), ct); }
         catch (KeyNotFoundException) { Response.StatusCode = 404; await Response.WriteAsJsonAsync(new { message = "压缩任务不存在" }, ct); }
     }

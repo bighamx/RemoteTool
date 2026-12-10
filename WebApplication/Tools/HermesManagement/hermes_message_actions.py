@@ -2,6 +2,100 @@
 import copy
 import json
 import re
+import uuid
+from contextlib import asynccontextmanager
+
+
+class RewindRejected(ValueError):
+    """Validation finished before sending a mutation."""
+
+
+@asynccontextmanager
+async def _existing_gateway(endpoint):
+    # Use Hermes' ticket and RPC client, with websockets 14/15 compatibility.
+    # Unlike the CLI's default connector this never starts a missing owner.
+    import asyncio
+    import inspect
+    from websockets.asyncio.client import connect
+    from hermes_cli.gateway_client import GatewayClient, gateway_ws_target, _session_ticket, GATEWAY_WS_PROTOCOL
+    from hermes_cli.gateway_runtime import gateway_profile_home
+    from hermes_constants import get_hermes_home
+    ticket = await asyncio.to_thread(_session_ticket, gateway_profile_home(get_hermes_home()), endpoint)
+    url, protocols = gateway_ws_target(endpoint, ticket)
+    options = {"subprotocols": protocols, "open_timeout": 10, "max_size": 8 * 1024 * 1024}
+    if "proxy" in inspect.signature(connect).parameters:
+        options["proxy"] = None
+    async with connect(url, **options) as socket:
+        if socket.subprotocol != GATEWAY_WS_PROTOCOL:
+            raise RuntimeError("Gateway protocol mismatch")
+        async with GatewayClient(socket) as client:
+            yield client
+
+
+async def _gateway_rewind(client, body):
+    """Use the owner's revision/generation-fenced mutation; never open a local writer."""
+    session_id = str(body.get("session_id") or "")
+    message_id = body.get("message_id")
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", session_id):
+        raise RewindRejected("Invalid session id")
+    if isinstance(message_id, bool) or not isinstance(message_id, int) or message_id <= 0:
+        raise RewindRejected("Invalid message id")
+    snapshot = await client.rpc("session.resume", session_id=session_id, _timeout=15)
+    if session_id not in (snapshot.get("session_id"), snapshot.get("stored_session_id")):
+        raise RewindRejected("Session not found")
+    rows = [row for row in snapshot.get("messages", []) if not row.get("archived")]
+    target = next((row for row in rows if row.get("row_id") == message_id), None)
+    if target is None:
+        raise RewindRejected("Message is no longer active")
+    latest = next((row for row in reversed(rows) if row.get("role") == "user"), {})
+    if latest.get("row_id") != body.get("expected_latest_user_id"):
+        raise RewindRejected("Conversation changed")
+    try:
+        preserve, _ = _native_rewind_target(target)
+    except ValueError as error:
+        raise RewindRejected("Message is not a user-originated turn") from error
+    revision, generation = snapshot.get("revision"), snapshot.get("execution_generation")
+    if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in (revision, generation)):
+        raise RewindRejected("Missing native revision or generation")
+    # One request, no retry after a timeout or connection loss. The native owner
+    # checks this snapshot again inside the same transaction as the rewind.
+    result = await client.rpc("session.mutate", session_id=snapshot["session_id"],
+        request_id=uuid.uuid4().hex, expected_revision=revision, expected_generation=generation,
+        operation="rewind", payload={"target_message_id": message_id,
+                                    "preserve_compaction_handoff": preserve}, _timeout=15)
+    if (result.get("session_id") != snapshot["session_id"] or result.get("operation") != "rewind"
+            or isinstance(result.get("rewound_count"), bool)
+            or not isinstance(result.get("rewound_count"), int)):
+        raise RuntimeError("Native rewind receipt was not confirmed")
+    return {"rewound": True, "rewound_count": result["rewound_count"]}
+
+
+def gateway_rewind(body):
+    import asyncio
+    from hermes_cli.gateway_client import GatewayRPCError
+    from hermes_cli.gateway_runtime import discover_gateway_endpoint
+    from hermes_constants import get_hermes_home
+
+    async def execute():
+        discovery = await asyncio.to_thread(discover_gateway_endpoint, get_hermes_home())
+        if discovery.state != "ready" or discovery.endpoint is None:
+            return {"error": "Hermes 网关暂不可连接，请恢复网关后重试。", "delivery": "rejected"}
+        # An explicit discovered endpoint never starts or restarts the gateway.
+        async with _existing_gateway(discovery.endpoint) as client:
+            try:
+                return await _gateway_rewind(client, body)
+            except GatewayRPCError as error:
+                if str(error) in {"revision_conflict", "generation_conflict", "stale_revision", "stale_generation", "session_busy", "invalid_params", "not_found", "permission_denied", "profile_mismatch", "admission_conflict", "unknown_execution"}:
+                    return {"error": "撤回未执行：会话状态已变化、仍在运行或消息已失效，请刷新后核对。", "delivery": "rejected"}
+                raise
+    try:
+        return asyncio.run(execute())
+    except RewindRejected:
+        return {"error": "消息已变化、被压缩或不支持撤回，请刷新后选择当前用户消息。", "delivery": "rejected"}
+    except Exception:
+        # A transport failure can follow a committed mutation. Keep the draft and
+        # report uncertainty; never classify this as rejection or repeat the write.
+        return {"error": "撤回结果尚未确认，请核对会话历史后再发送；草稿已保留。", "delivery": "unknown"}
 
 def _gateway_input_projection(message):
     """Normalize only the presentation tag on gateway-authored human input."""
@@ -29,8 +123,11 @@ def _public_session(row):
     return result
 
 def _native_rewind_target(target):
-    from agent.context_compressor import split_user_originated_turn
-    from agent.memory_manager import sanitize_context
+    try:
+        from session_rules.turns import split_user_originated_turn, sanitize_context
+    except ImportError:
+        from agent.context_compressor import split_user_originated_turn
+        from agent.memory_manager import sanitize_context
     handoff, live = split_user_originated_turn(_gateway_input_projection(target))
     if live is None:
         raise ValueError("Message is not a user-originated turn")

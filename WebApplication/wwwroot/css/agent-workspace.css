@@ -170,6 +170,8 @@
     padding: 0 16px 12px;
 }
 
+.agent-workspace .agent-recovery-banner > strong { color: var(--text-primary); }
+
 .agent-project-picker {
     padding: 0 13px 10px
 }

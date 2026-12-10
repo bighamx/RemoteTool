@@ -19,6 +19,14 @@ from datetime import datetime, timezone
 os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
 import importlib.util
 import subprocess
+_handoff = None
+if len(sys.argv) == 3 and sys.argv[1] == "--request-file":
+    _handoff = Path(sys.argv[2]).resolve()
+    _envelope = json.loads(_handoff.read_text(encoding="utf-8"))
+    os.environ["HERMES_HOME"] = _envelope["home"]
+    os.environ["PYTHONPATH"] = _envelope["source"]
+    sys.path.insert(0, _envelope["source"])
+    sys.stdin = io.StringIO(json.dumps(_envelope["request"]))
 # Activation changes site-packages, but cannot change the running Python ABI.
 # Relaunch under the committed interpreter before reading the JSON request.
 _bootstrap = importlib.util.find_spec("hermes_bootstrap")
@@ -30,7 +38,7 @@ if _bootstrap and _bootstrap.origin:
     if project_python:
         _python = project_python(Path(_bootstrap.origin).parent)
         if _python.is_file() and Path(sys.executable).resolve() != _python.resolve():
-            sys.exit(subprocess.call([str(_python), str(Path(__file__).resolve())]))
+            sys.exit(subprocess.call([str(_python), str(Path(__file__).resolve()), *sys.argv[1:]]))
 import hermes_bootstrap
 
 def api_server_action(action, body):
@@ -171,26 +179,30 @@ def main():
     if action == "message_action":
         with contextlib.redirect_stdout(io.StringIO()):
             from hermes_state import SessionDB
-            from hermes_message_actions import message_action
-            db = SessionDB()
-            try:
+            from hermes_message_actions import message_action, gateway_rewind
+            body = request.get("body") or {}
+            if body.get("operation") == "rewind" and not hasattr(SessionDB, "resolve_resume_session_id"):
+                result = gateway_rewind(body)
+            else:
+                db = SessionDB()
                 try:
-                    result = message_action(db, request.get("body") or {})
-                except (ValueError, RuntimeError) as error:
-                    reason = str(error).lower()
-                    if "not found" in reason or "no longer active" in reason or "target changed" in reason:
-                        message = "消息已变更或属于压缩历史，请刷新后选择当前消息。"
-                    elif "conversation changed" in reason or "transcript changed" in reason:
-                        message = "会话已有新消息，请刷新后重新编辑。"
-                    elif "invalid fork id" in reason or "belongs to another operation" in reason:
-                        message = "分叉标识无效或已被占用，请刷新后重试。"
-                    elif "user" in reason:
-                        message = "此消息不支持编辑，请选择自己发送的消息。"
-                    else:
-                        message = "消息操作未完成；会话可能正在执行或被其他客户端占用，请刷新后重试。"
-                    result = {"error": message}
-            finally:
-                db.close()
+                    try:
+                        result = message_action(db, body)
+                    except (ValueError, RuntimeError) as error:
+                        reason = str(error).lower()
+                        if "not found" in reason or "no longer active" in reason or "target changed" in reason:
+                            message = "消息已变更或属于压缩历史，请刷新后选择当前消息。"
+                        elif "conversation changed" in reason or "transcript changed" in reason:
+                            message = "会话已有新消息，请刷新后重新编辑。"
+                        elif "invalid fork id" in reason or "belongs to another operation" in reason:
+                            message = "分叉标识无效或已被占用，请刷新后重试。"
+                        elif "user" in reason:
+                            message = "此消息不支持编辑，请选择自己发送的消息。"
+                        else:
+                            message = "消息操作未完成；会话可能正在执行或被其他客户端占用，请刷新后重试。"
+                        result = {"error": message}
+                finally:
+                    db.close()
         print(json.dumps(result, ensure_ascii=True))
         return
     if action == "run_lookup":
@@ -203,11 +215,10 @@ def main():
         # Context reads use their own server gate and resolve the actual resume
         # target. Import model catalog handlers only when a cached limit is absent.
         with contextlib.redirect_stdout(io.StringIO()):
-            from hermes_state import SessionDB
             from agent.usage_anchor import persisted_anchor_tokens
             from agent.model_metadata import estimate_messages_tokens_rough
-            db = SessionDB()
-            try:
+            from hermes_context import open_context_reader
+            with open_context_reader() as db:
                 session_id = db.resolve_resume_session_id(str((request.get("body") or {}).get("session_id") or ""))
                 row = db.get_session(session_id)
                 if not row: raise ValueError("Session not found")
@@ -222,7 +233,6 @@ def main():
                 context = bounded_context_metadata(model, config)
                 result = {"available": bool(messages) or not estimated, "tokens": tokens, **context, "estimated": estimated, "model": model}
                 if not result["available"]: result["message"] = "暂无消息"
-            finally: db.close()
         print(json.dumps(result, ensure_ascii=True))
         return
     if action == "model_reasoning":
@@ -364,7 +374,7 @@ def compress_session(body):
         if leased: db.release_session_turn_lease(session_id, holder)
         db.close()
 
-if __name__ == "__main__":
+def _entry():
     try: main()
     except __import__('hermes_provider_compat').ProviderConfigError as error:
         print(json.dumps({"success":False,"code":"provider_config","message":str(error)},ensure_ascii=True))
@@ -373,3 +383,20 @@ if __name__ == "__main__":
         # Never export provider keys, raw config, command arguments or tracebacks.
         print(json.dumps({"success": False, "message": "Hermes 模型设置操作失败，请检查安装版本与配置"}, ensure_ascii=True))
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    if _handoff is None:
+        _entry()
+    else:
+        captured = io.StringIO()
+        with contextlib.redirect_stdout(captured):
+            try:
+                _entry()
+            except SystemExit:
+                pass
+        lines = captured.getvalue().strip().splitlines()
+        payload = json.loads(lines[-1]) if lines else {"error": "Hermes 撤回结果未确认", "delivery": "unknown"}
+        pending = _handoff.with_name("result.pending")
+        pending.write_text(json.dumps(payload, ensure_ascii=True), encoding="utf-8")
+        os.replace(pending, _handoff.with_name("result.json"))
