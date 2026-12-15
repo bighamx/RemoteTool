@@ -94,7 +94,7 @@ internal sealed class CodexHandoff : IDisposable
             }
             await Task.Delay(3000, stopping.Token); // Allow the final event/response to reach existing followers.
             StopExact((int)settings.L("pid"), settings.L("process_started_ticks"), "dotnet");
-            StopExact((int)settings.L("cli_pid"), settings.L("cli_started_ticks"), "codex");
+            if (!settings.B("shared_native")) StopExact((int)settings.L("cli_pid"), settings.L("cli_started_ticks"), "codex");
         } catch (OperationCanceledException) { }
     }
     private bool OldProcessAlive() {

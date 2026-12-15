@@ -28,6 +28,41 @@ def open_context_reader():
         yield SurfaceLabelReader(store)
 
 
+def session_context_usage(db, session_id, row):
+    """Match native /context's model projection and frozen prompt/tool accounting.
+
+    Never reconstruct a live agent or relax the native anchor's prefix validation.
+    Display rows and incomplete tool pairs are not the model's replay transcript.
+    """
+    from agent.usage_anchor import persisted_anchor_tokens
+
+    store = getattr(db, 'persistence', None)
+    if store is not None:
+        from persistence.conversation.messages import ConversationRequest
+        messages = [message.as_openai_message() for message in store.messages.read_conversation(
+            session_id, ConversationRequest(repair_alternation=True, include_row_ids=True))
+            if message.role != 'session_meta']
+    elif callable(getattr(db, 'get_resume_conversations', None)):
+        messages = db.get_resume_conversations(session_id)[0]
+    else:
+        messages = db.get_messages_as_conversation(session_id)
+
+    tokens = persisted_anchor_tokens(db, session_id, messages)
+    if tokens is not None:
+        return {'available': True, 'tokens': tokens, 'estimated': False}
+
+    prompt = row.get('system_prompt') or ''
+    pin = row.get('tool_names')
+    if isinstance(pin, str):
+        pin = json.loads(pin) if pin else None
+    from agent.context_breakdown import stored_context_breakdown
+    from agent.tool_snapshot import pinned_tool_defs
+    tools = pinned_tool_defs(pin) if pin else []
+    breakdown = stored_context_breakdown(prompt, tools, messages)
+    return {'available': bool(messages or prompt or tools),
+            'tokens': breakdown['estimated_total'], 'estimated': True}
+
+
 def positive_limit(value):
     if isinstance(value, bool): return None
     if isinstance(value, str) and value.isdecimal(): value = int(value)

@@ -215,23 +215,18 @@ def main():
         # Context reads use their own server gate and resolve the actual resume
         # target. Import model catalog handlers only when a cached limit is absent.
         with contextlib.redirect_stdout(io.StringIO()):
-            from agent.usage_anchor import persisted_anchor_tokens
-            from agent.model_metadata import estimate_messages_tokens_rough
-            from hermes_context import open_context_reader
+            from hermes_context import open_context_reader, session_context_usage
             with open_context_reader() as db:
                 session_id = db.resolve_resume_session_id(str((request.get("body") or {}).get("session_id") or ""))
                 row = db.get_session(session_id)
                 if not row: raise ValueError("Session not found")
-                messages = db.get_messages_as_conversation(session_id)
                 config = row.get("model_config") or {}
                 if isinstance(config, str): config = json.loads(config)
-                tokens = persisted_anchor_tokens(db, session_id, messages)
-                estimated = tokens is None
-                if estimated: tokens = estimate_messages_tokens_rough(messages)
+                usage = session_context_usage(db, session_id, row)
                 model = row.get("model") or ""
                 from hermes_context import bounded_context_metadata
                 context = bounded_context_metadata(model, config)
-                result = {"available": bool(messages) or not estimated, "tokens": tokens, **context, "estimated": estimated, "model": model}
+                result = {**usage, **context, "model": model}
                 if not result["available"]: result["message"] = "暂无消息"
         print(json.dumps(result, ensure_ascii=True))
         return

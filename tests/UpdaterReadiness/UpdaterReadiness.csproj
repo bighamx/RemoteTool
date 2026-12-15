@@ -11,5 +11,7 @@
     <Compile Include="../../WebApplication/Services/Updates/SourceRepository.cs" Link="SourceRepository.cs" />
     <Compile Include="../../WebApplication/Services/RunRegistry.cs" Link="RunRegistry.cs" />
     <Using Include="Microsoft.AspNetCore.Hosting" /><Using Include="Microsoft.Extensions.Configuration" /><Using Include="Microsoft.Extensions.Hosting" />
+    <Compile Include="../../WebApplication/Services/Codex/CodexSharedEndpoint.cs" Link="CodexSharedEndpoint.cs" />
+    <Compile Include="../../WebApplication/Services/Codex/CodexSharedDesktop.cs" Link="CodexSharedDesktop.cs" />
   </ItemGroup>
 </Project>

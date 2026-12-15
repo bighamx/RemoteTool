@@ -23,6 +23,7 @@ jobs:
       - run: dotnet run --project tests/ServerUpdates/ServerUpdates.csproj
       - run: dotnet run --project tests/UpdaterBootstrap/UpdaterBootstrap.csproj
       - run: dotnet run --project tests/UpdaterReadiness/UpdaterReadiness.csproj
+      - run: dotnet run --project tests/SharedNative/SharedNative.csproj
       - run: node tests/server_update_ui.test.cjs
       - run: dotnet publish WebApplication/WebApplication.csproj -c Release -p:UseAppHost=false -o artifacts/updater-smoke
       - name: Verify Windows updater DLL entry

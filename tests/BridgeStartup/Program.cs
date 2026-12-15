@@ -15,6 +15,7 @@ AssemblyLoadContext.Default.Resolving += (_, name) => {
     return File.Exists(path) ? AssemblyLoadContext.Default.LoadFromAssemblyPath(path) : null;
 };
 var assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(dll);
+if (args.Contains("--hermes-context-only")) { HermesContextCacheChecks.Run(assembly); return; }
 if (args.Contains("--hermes-continue-only")) { await HermesSessionContinuationChecks.Run(assembly); return; }
 if (args.Contains("--warmup-only")) { await CodexWarmupRuntimeChecks.Run(assembly); return; }
 if (args.Contains("--schedules-only")) { await ScheduledMessageDispatcherChecks.Run(assembly); return; }

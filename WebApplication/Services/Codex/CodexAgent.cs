@@ -51,6 +51,7 @@ internal sealed partial class CodexAgent : IAsyncDisposable
     private JsonObject login;
     private readonly Dictionary<string, JsonObject> workspaceUsage = new();
     private string runtimeWorkspace = "";
+    private string sharedTransition = "";
     private string CurrentWorkspace() { try { return CodexAccountStore.Identity(accounts.CurrentAuth()).S("workspace_id"); } catch (CodexError) { return ""; } }
     private readonly HashSet<string> desktopAnnounced = new();
     private readonly Dictionary<string, JsonObject> sessionOverrides = new();
@@ -271,7 +272,10 @@ internal sealed partial class CodexAgent : IAsyncDisposable
             var context = new JsonObject(); CodexRuntimeCatalog.ApplyContext(context, metadata);
             foreach (var field in context) overrides.Add(field.Key + "=" + field.Value!.ToJsonString());
         }
-        client = new CodexRpc(settings.S("executable"), home, environment, message => Notification(message, client), overrides.ToArray());
+        var shared = CodexSharedEndpoint.Find(home);
+        client = shared != null
+            ? new CodexRpc(shared, message => Notification(message, client), overrides.ToArray())
+            : new CodexRpc(settings.S("executable"), home, environment, message => Notification(message, client), overrides.ToArray());
         return client;
     }
     private async Task<CodexRpc> CreateRuntime(JsonObject selection = null) {
@@ -582,8 +586,13 @@ internal sealed partial class CodexAgent : IAsyncDisposable
         var environment = new Dictionary<string, string>();
         foreach (var entry in providers) if (entry.Value.S("api_key").Length > 0) environment["CHUCKIE_CODEX_" + entry.Key.ToUpperInvariant() + "_KEY"] = entry.Value.S("api_key");
         runtimeWorkspace = CurrentWorkspace();
-        rpc = new CodexRpc(settings.S("executable"), home, environment, message => Notification(message), "cli_auth_credentials_store=\"file\"");
-        await rpc.Initialize(); loaded.Clear(); workspaceUsage.Clear();
+        var shared = CodexSharedEndpoint.Find(home);
+        if (shared != null && sharedTransition.Length > 0) shared = shared with { Transition = sharedTransition };
+        if (shared != null) shared = await shared.Refresh();
+        rpc = shared != null ? new CodexRpc(shared, message => Notification(message))
+            : new CodexRpc(settings.S("executable"), home, environment, message => Notification(message), "cli_auth_credentials_store=\"file\"");
+        try { await rpc.Initialize(); } catch { await rpc.DisposeAsync(); rpc = null; throw; }
+        loaded.Clear(); workspaceUsage.Clear();
         lock (gate) { officialCatalogCache = null; officialCatalogFailure = null; officialCatalogCacheAt = 0; }
         launchedConfigStamp = ConfigStamp();
     }
@@ -612,10 +621,10 @@ internal sealed partial class CodexAgent : IAsyncDisposable
 
     private async Task EnsureConnection() {
         await ReloadAfterExternalConfigChange();
-        if (rpc?.Running == true && runtimeWorkspace == CurrentWorkspace() && rpc.ToolsAvailable) return;
+        if (rpc?.Ready == true && runtimeWorkspace == CurrentWorkspace() && rpc.ToolsAvailable) return;
         await settingsLock.WaitAsync();
         try {
-            if (rpc?.Running == true && runtimeWorkspace == CurrentWorkspace()) {
+            if (rpc?.Ready == true && runtimeWorkspace == CurrentWorkspace()) {
                 if (rpc.ToolsAvailable) return;
                 // Keep progress, interrupts and approvals usable during an update. Never
                 // terminate an accepted turn or native queued submission to refresh tools.
@@ -1237,6 +1246,7 @@ internal sealed partial class CodexAgent : IAsyncDisposable
             ("reasoning_effort", config["model_reasoning_effort"]), ("service_tier", config["service_tier"]));
     }
     private async Task EditConfig(params (string Key, object Value)[] edits) {
+        if (handoff.HasPending) throw new CodexError("升级前仍有任务执行，配置未修改，请等待任务结束", 409, "shared_native_busy", "rejected");
         lock (gate) if (active.Count > 0) throw new CodexError("请先停止手机 Codex 任务再修改全局配置", 409);
         var backup = Path.Combine(home, "backups", "chuckie-helper", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(backup);
@@ -1252,7 +1262,9 @@ internal sealed partial class CodexAgent : IAsyncDisposable
     private bool DesktopBusy() => CodexAccountStore.DesktopBusy(OwnedProcessIds());
     private async Task SwitchAccount(string id) {
         await settingsLock.WaitAsync();
+        CodexSharedEndpoint shared = null;
         try {
+            if (handoff.HasPending) throw new CodexError("升级前仍有任务执行，工作空间未切换，请等待任务结束", 409, "shared_native_busy", "rejected");
             accounts.ValidateWorkspaceSwitch(id);
             // The saved login may already be current while routing is third-party.
             // Explicit workspace selection must still restore direct official routing.
@@ -1270,6 +1282,8 @@ internal sealed partial class CodexAgent : IAsyncDisposable
             var previousConfigText = File.Exists(previousConfigPath) ? await File.ReadAllTextAsync(previousConfigPath) : null;
             RememberProviderModel(previousConfig);
             JsonObject previous = null;
+            shared = CodexSharedEndpoint.Find(home);
+            if (shared != null) { sharedTransition = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)); shared = shared with { Transition = sharedTransition }; await shared.Control("quiesce", new()); }
             try {
                 lock (gate) {
                     foreach (var run in active.Values) { runs[run]!["status"] = "interrupted"; runs[run]!["error"] = "切换工作空间已停止旧进程"; }
@@ -1295,7 +1309,11 @@ internal sealed partial class CodexAgent : IAsyncDisposable
                 if (previous?.Count > 0) accounts.Restore(previous);
                 await Launch(); throw;
             } finally { desktop.Restart(); }
-        } finally { settingsLock.Release(); }
+        } finally {
+            if (shared != null) try { await shared.Control("release", new()); } catch (Exception error) when (error is HttpRequestException or CodexError or OperationCanceledException) { }
+            sharedTransition = "";
+            settingsLock.Release();
+        }
     }
     /** 聚合（stack）模式的唯一可靠特征：目录里出现 cc- switch 编码的 ccs-<provider>/<model> slug。
         路由模式同样会写 model_catalog_json，只看这个键会误判。 */
@@ -1314,12 +1332,18 @@ internal sealed partial class CodexAgent : IAsyncDisposable
     /** 切换 provider 只改 config 不重启的话，正在运行的运行时仍走旧端点；桌面端还会把旧配置写回。 */
     private async Task RestartForProviderChange() {
         var desktop = CodexDesktopRestart.Capture(OwnedProcessIds());
+        var shared = CodexSharedEndpoint.Find(home);
         try {
+            if (shared != null) { sharedTransition = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)); shared = shared with { Transition = sharedTransition }; await shared.Control("quiesce", new()); }
             if (rpc != null) await rpc.DisposeAsync();
             foreach (var session in sessionRpcs.Keys.ToArray()) await ReleaseSessionCore(session);
             await desktop.Stop();
             await Launch();
-        } finally { desktop.Restart(); }
+        } finally {
+            if (shared != null) try { await shared.Control("release", new()); } catch (Exception error) when (error is HttpRequestException or CodexError or OperationCanceledException) { }
+            sharedTransition = "";
+            desktop.Restart();
+        }
     }
 
     private void RememberProviderModel(JsonObject config) {
@@ -1587,7 +1611,7 @@ internal sealed partial class CodexAgent : IAsyncDisposable
         if (path == "health") {
             using var process = Process.GetCurrentProcess();
             return Obj(("agent", "codex"), ("implementation", "dotnet-v2"), ("state_version", RemoteToolPaths.CodexBridgeVersion),
-                ("ready", rpc?.Running == true), ("tools_ready", rpc?.ToolsAvailable == true), ("cli_pid", rpc?.ProcessId),
+                ("ready", rpc?.Ready == true), ("tools_ready", rpc?.Ready == true && rpc.ToolsAvailable), ("cli_pid", rpc?.ProcessId), ("shared_native", rpc?.Shared == true),
                 ("maintenance_shutdown", true), ("bridge_pid", Environment.ProcessId), ("process_started_ticks", process.StartTime.ToUniversalTime().Ticks));
         }
         if (path == "capabilities") return Obj(("agent", "codex"), ("sessions", true), ("runs", true), ("model_options", true), ("attachments", true), ("attachment_steering", true), ("message_items", true), ("native_compaction_history", true), ("session_takeover", true), ("title_model", true), ("message_actions", true), ("native_session_search", true), ("model_settings_snapshot", true), ("phone_tools", true), ("session_permissions", true), ("approval_choices", true), ("state_version", RemoteToolPaths.CodexBridgeVersion));

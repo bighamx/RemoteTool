@@ -65,6 +65,8 @@ public sealed class HermesController(HermesBridge bridge, HermesManagement manag
             .Where(id => Regex.IsMatch(id, "^[a-zA-Z0-9_-]{1,80}$")).Distinct(StringComparer.OrdinalIgnoreCase).Take(40).ToArray();
         var result = new System.Text.Json.Nodes.JsonObject();
         if (wanted.Length == 0) return Ok(result);
+        IReadOnlyDictionary<string, JsonObject> contextStates = new Dictionary<string, JsonObject>();
+        SessionReadIsolation.Try("batch", "context revisions", () => contextStates = activity.ReadMany(wanted));
         var providers = new Dictionary<string, string>();
         SessionReadIsolation.Try("batch", "models", () =>
             providers = activity.SessionModelInfo(wanted).ToDictionary(pair => pair.Key, pair => pair.Value.Provider));
@@ -84,13 +86,15 @@ public sealed class HermesController(HermesBridge bridge, HermesManagement manag
                 try {
                     await gate.WaitAsync(budget.Token);
                     try {
-                        if (ContextCache.TryGetValue(HermesProfileScope.Key(id), out var cached) && DateTime.UtcNow - cached.At < TimeSpan.FromMinutes(10)) {
+                        var state = contextStates.GetValueOrDefault(id);
+                        if (ContextCache.TryGetValue(HermesProfileScope.Key(id), out var cached) && ContextFresh(cached, state, DateTime.UtcNow)) {
                             answered[id] = cached.Tokens > 0 ? Obj2(cached.Tokens, cached.Limit) : new System.Text.Json.Nodes.JsonObject();
                             return;
                         }
+                        var sampledAt = DateTime.UtcNow;
                         var (tokens, limit) = await ContextUsageAsync(id, providers.GetValueOrDefault(id, ""), models.GetValueOrDefault(id, ""), budget.Token);
                         // 0 值（网关对繁忙/刚创建会话的临时空结果）不写缓存，否则真数据要等 TTL 才能回来。
-                        if (tokens > 0) { ContextCache[HermesProfileScope.Key(id)] = (DateTime.UtcNow, tokens, limit); answered[id] = Obj2(tokens, limit); }
+                        if (tokens > 0) { RememberContext(id, sampledAt, tokens, limit, state); answered[id] = Obj2(tokens, limit); }
                         else answered[id] = new System.Text.Json.Nodes.JsonObject();
                     } finally { gate.Release(); }
                 } catch (Exception error) when (!ct.IsCancellationRequested &&
@@ -108,6 +112,9 @@ public sealed class HermesController(HermesBridge bridge, HermesManagement manag
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return Ok(new { available = false, message = "上下文读取超时，请刷新重试" }); }
     }
     private async Task<JsonObject> ContextAsync(string id, CancellationToken ct) {
+        var sampledAt = DateTime.UtcNow;
+        JsonObject contextState = null;
+        SessionReadIsolation.Try(id, "context revision", () => contextState = activity.Read(id));
         var result = JsonNode.Parse((await management.Invoke("session_context", JsonSerializer.SerializeToElement(new { session_id = id }), ct)).GetRawText())!.AsObject();
         // 详情与列表(context-bulk)必须同一套窗口口径：自定义网关上 hermes 常常在 3 秒预算内
         // 解析不出窗口(返回 limit 缺失)，这里补上已学习值和 1M 兜底，避免详情显示「未返回上限」。
@@ -121,6 +128,7 @@ public sealed class HermesController(HermesBridge bridge, HermesManagement manag
             result["limit"] = limit;
             result["limit_source"] = resolved <= 0 ? "fallback" : "known_model";
         }
+        if (tokens > 0) RememberContext(id, sampledAt, tokens, limit, contextState);
         try {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(2));
             using var info = await bridge.SendAsync(HttpMethod.Get, "api/sessions/" + id, null, null, timeout.Token);
@@ -242,7 +250,15 @@ public sealed class HermesController(HermesBridge bridge, HermesManagement manag
     }
     /** 会话上下文占用缓存：网关 session_context 单次约 0.5-0.8s，列表不能逐个实时拉。
         运行中的会话 30s 过期，空闲 10min；每次列表请求用 1.2s 总预算补齐最旧的一批。 */
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string,(DateTime At,long Tokens,long Limit)> ContextCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string,(DateTime At,long Tokens,long Limit,string Revision)> ContextCache = new(StringComparer.OrdinalIgnoreCase);
+    private static string ContextRevision(JsonNode state) => state?["revision"] == null ? "" :
+        state["revision"]!.ToString() + ":" + state["running"]?.ToString();
+    private static bool ContextFresh((DateTime At,long Tokens,long Limit,string Revision) cached, JsonNode state, DateTime now) =>
+        cached.Revision == ContextRevision(state) && now - cached.At <
+            (state?["running"]?.ToString() == "true" || cached.Revision.Length == 0 ? TimeSpan.FromSeconds(30) : TimeSpan.FromMinutes(10));
+    private static void RememberContext(string id, DateTime at, long tokens, long limit, JsonNode state) =>
+        ContextCache.AddOrUpdate(HermesProfileScope.Key(id), (at, tokens, limit, ContextRevision(state)),
+            (_, existing) => existing.At > at ? existing : (at, tokens, limit, ContextRevision(state)));
     /** 窗口上限是模型属性而非会话属性：按 provider/model 学习一次，之后所有会话复用，不再重复解析。 */
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string,long> ModelWindows = new(StringComparer.OrdinalIgnoreCase);
     /** 已知模型的真实上下文窗口（字节数单位 token）。网关在自定义提供方上估不准时使用。 */
@@ -302,7 +318,7 @@ public sealed class HermesController(HermesBridge bridge, HermesManagement manag
                     if (previews.TryGetValue(id, out var text)) { row["latest_user_message"] = text; row["preview"] = text; }
                     if (activities.TryGetValue(id, out state) && state["available"]?.GetValue<bool>() == true)
                         row["status"] = running ? "running" : "idle";
-                    if (ContextCache.TryGetValue(HermesProfileScope.Key(id), out var cached) && DateTime.UtcNow - cached.At < TimeSpan.FromMinutes(running ? 0.5 : 10)) {
+                    if (ContextCache.TryGetValue(HermesProfileScope.Key(id), out var cached) && ContextFresh(cached, state, DateTime.UtcNow)) {
                         if (cached.Tokens > 0 && cached.Limit > 0) { row["context_used"] = cached.Tokens; row["context_window"] = cached.Limit; }
                     }
                     });

@@ -32,10 +32,17 @@ namespace RemoteTool.WebApi
                 await FileGitService.Worker(args[1]);
                 return;
             }
-            // 产品改名 ChuckieHelper → RemoteTool：首次启动把旧数据目录搬到新目录（幂等，见迁移类）。
-            // 三个入口（Web/桌面代理/Codex 桥）都可能在 Web 进程之前先起来，各自调用一次即可。
+            if (args.Length == 3 && args[0] == "--codex-shared-setup") {
+                await Services.Codex.CodexSharedSetup.Run(args[1], args[2]);
+                return;
+            }
+            if (args.Length == 2 && args[0] == "--codex-shared-host") {
+                await Services.Codex.CodexSharedHost.Run(args[1]);
+                return;
+            }
+            // Shared native setup/worker only uses its explicit per-user directory, including read-only planning.
+            // 产品改名 ChuckieHelper → RemoteTool：Web/桌面代理/旧桥入口仍各自进行一次幂等迁移。
             Services.RemoteToolDataMigration.Migrate();
-
             if (args.Length == 2 && args[0] == "--codex-bridge") {
                 await Services.Codex.CodexAgent.RunAsync(args[1]);
                 return;

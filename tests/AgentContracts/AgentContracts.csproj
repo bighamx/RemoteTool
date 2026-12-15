@@ -72,5 +72,7 @@
     <Compile Include="../../WebApplication/Services/ToolHistoryCache.cs" Link="ToolHistoryCache.cs" />
     <Compile Include="../../WebApplication/Services/ToolPayloadJson.cs" Link="ToolPayloadJson.cs" />
     <Compile Include="../../WebApplication/Services/SessionReadIsolation.cs" Link="SessionReadIsolation.cs" />
+    <Compile Include="../../WebApplication/Services/Codex/CodexSharedEndpoint.cs" Link="CodexSharedEndpoint.cs" />
+    <Compile Include="../../WebApplication/Services/Codex/CodexSharedDesktop.cs" Link="CodexSharedDesktop.cs" />
 </ItemGroup>
 </Project>

@@ -40,6 +40,7 @@ internal sealed class CodexDesktopSync(string home)
         return Request(action, 1, parameters);
     }
     private async Task<JsonObject> Request(string method, int version, JsonObject parameters) {
+        if (CodexSharedEndpoint.Find(home) is { } shared) return await CodexSharedDesktop.Request(shared, method, parameters);
         if (OperatingSystem.IsWindows()) {
             try { return await RequestCore(method, version, parameters); }
             catch (CodexError error) when (error.Code == "session_owner_unavailable" && error.Delivery == "rejected") {
@@ -112,6 +113,10 @@ internal sealed class CodexDesktopSync(string home)
         }
     }
     public async IAsyncEnumerable<JsonObject> Follow(string id, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct) {
+        if (CodexSharedEndpoint.Find(home) is { } shared) {
+            await foreach (var snapshot in CodexSharedDesktop.Follow(shared, id, ct)) yield return snapshot;
+            yield break;
+        }
         Stream pipe = null;
         string clientId = null;
         try {
@@ -218,6 +223,7 @@ internal sealed class CodexDesktopSync(string home)
         throw new CodexError("桌面 Codex 连接初始化失败", 409);
     }
     private async Task<bool> Notify(IEnumerable<string> threadIds, string method, int version) {
+        if (CodexSharedEndpoint.Find(home) != null) return true; // Native subscribers receive the shared server's own thread events.
         var ids = threadIds.Where(id => Guid.TryParse(id, out _)).Distinct().ToArray();
         if (ids.Length == 0) return true;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));

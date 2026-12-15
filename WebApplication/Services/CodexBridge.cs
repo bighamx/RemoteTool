@@ -99,7 +99,7 @@ public sealed class CodexBridge(IHttpClientFactory clients, IConfiguration confi
                 if (state.S("status") == "queued" || info["session"]?["status"].S("type") == "active") active[run] = id;
             }
             return Obj(("port", port), ("pid", worker.Id), ("process_started_ticks", worker.StartTime.ToUniversalTime().Ticks),
-                ("cli_pid", cli.Id), ("cli_started_ticks", cli.StartTime.ToUniversalTime().Ticks), ("runs", active));
+                ("cli_pid", cli.Id), ("cli_started_ticks", cli.StartTime.ToUniversalTime().Ticks), ("shared_native", health.B("shared_native")), ("runs", active));
         } catch (Exception error) when (!ct.IsCancellationRequested && error is IOException or HttpRequestException or OperationCanceledException or JsonException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) {
             if (legacyOwner) throw new InvalidOperationException("Codex 旧任务交接未核对完成，请稍后重试；原任务未中断", error);
             return null;

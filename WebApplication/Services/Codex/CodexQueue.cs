@@ -12,7 +12,7 @@ internal sealed partial class CodexAgent
             // Only admit native work to a runtime whose notifications this bridge owns.
             if (!owned) {
                 var thread = (await ReadThread(session, false, ct))["thread"];
-                if (CodexRollout.WriterLocked(home, RolloutPath(thread))) return Obj(("mode", "local"), ("data", new JsonArray()));
+                if (!rpc.Shared && CodexRollout.WriterLocked(home, RolloutPath(thread))) return Obj(("mode", "local"), ("data", new JsonArray()));
             }
             try {
                 var result = await (owned ? owner : rpc).Call("thread/queue/list", Obj(("threadId", session), ("limit", 100)), ct);
@@ -29,7 +29,7 @@ internal sealed partial class CodexAgent
             var queueRpc = queueOwner?.Running == true ? queueOwner : rpc;
             if (action == "add" && queueOwner?.Running != true) {
                 var thread = (await ReadThread(session, false, ct))["thread"];
-                if (CodexRollout.WriterLocked(home, RolloutPath(thread)))
+                if (!rpc.Shared && CodexRollout.WriterLocked(home, RolloutPath(thread)))
                     throw new CodexError("会话的执行连接已变化，请刷新队列后重试", 409);
                 try {
                     var requestToResume = await ResumeSessionRequest(session);
