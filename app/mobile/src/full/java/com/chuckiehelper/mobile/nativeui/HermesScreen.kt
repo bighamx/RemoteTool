@@ -743,6 +743,7 @@ private fun HermesProfileScreen(api: NativeApi, deviceId: String, agent: String,
                     val reasoningRow = message.messageType == "reasoning"
                     val bubble: @Composable () -> Unit = {
                     MessageBubble(message.role, message.text, message.attachments, api, model.files, agentName, message.delivery, message.timestamp,
+                        collapseKey = message.messageUid ?: message.localKey ?: message.serverId,
                         narration = message.narration || message.localKey?.startsWith("narration-") == true, narrationTexts = model.narrationTexts,
                         streaming = item.streaming, reasoning = reasoningRow,
                         renderCitations = agent == "codex", citationSources = model.citationsForMessage(message),
@@ -1473,6 +1474,7 @@ private fun MessageBubble(
     onEdit: (() -> Unit)? = null,
     forkDisabledReason: String? = null,
     editDisabledReason: String? = null,
+    collapseKey: Any? = null,
     streaming: Boolean = false,
     reasoning: Boolean = false,
     renderCitations: Boolean = false,
@@ -1532,6 +1534,7 @@ private fun MessageBubble(
                     val body = if (role == "assistant")
                         (if (reasoning) presentation.text else displayNarration(presentation.text, narration, narrationTexts))
                     else presentation.text
+                    CollapsibleMessageContent(collapseKey = collapseKey ?: "${role}-${timestamp}-${presentation.text.length}") {
                     if (hasQuestionReply) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             replyParts.forEach { part ->
@@ -1560,6 +1563,7 @@ private fun MessageBubble(
                         },
                         textSizeSp = if (reasoning) 13.5f else 15f,
                     )
+                    }
                     }
                     if (!inlineTime) delivery?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     presentation.unavailable.forEach { name ->
