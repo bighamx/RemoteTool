@@ -397,6 +397,17 @@ Android 主 App 可通过 `./app/build-app.ps1 -Edition full` 构建，`-Edition
 
 ## 开源协议与致谢
 
-采用 Selective Freedom License（SFL）v1.0，使用与分发条件以仓库许可证为准。[LICENSE](LICENSE)
+采用 Selective Freedom License（SFL）v2.0，使用与分发条件以仓库许可证为准。[LICENSE](LICENSE)
 
 感谢 ASP.NET Core、Hangfire、Vue、View UI Plus 及其他依赖项目。[ASP.NET Core](https://github.com/dotnet/aspnetcore)、[Hangfire](https://github.com/HangfireIO/Hangfire)
+
+<!-- sfl-2.0-license -->
+## License / 许可证
+
+Original work owned by this project's copyright holders is licensed under [Selective Freedom License (SFL) v2.0](LICENSE). Third-party code, assets, dependencies, and submodules retain their respective licenses and notices.
+
+本项目版权所有者拥有并有权授权的原创内容采用 SFL v2.0；第三方代码、素材、依赖及子模块继续遵循各自许可证与版权声明。
+
+SFL v2.0 excludes Huawei and Anthropic as defined in LICENSE and requires downstream preservation of those exclusions. Combining MITNC-1.0 material requires retaining its license and notices as well (Section 4.4). Earlier copies keep their original grants.
+
+SFL v2.0 排除 LICENSE 定义的华为与 Anthropic，并要求下游保留排除条款。与 MITNC-1.0 材料组合时，还须保留其许可证和声明（第 4.4 节）；旧副本此前已获授的许可不受影响。
