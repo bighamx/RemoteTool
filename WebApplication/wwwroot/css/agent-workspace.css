@@ -3132,3 +3132,32 @@ body .agent-workspace .agent-setup-banner strong {
     }
     .agent-workspaces-modal .ivu-modal-content { max-height: calc(100dvh - 16px); }
 }
+
+/* 长消息气泡折叠：超过约 420px 的高气泡默认折叠，点击展开 */
+.agent-message.is-collapsed .agent-message-text {
+    max-height: 420px;
+    overflow: hidden;
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 64px), transparent);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 64px), transparent);
+}
+
+.agent-message.is-collapsed .agent-message-surface {
+    cursor: pointer;
+}
+
+.agent-message-toggle {
+    display: block;
+    margin: 8px auto 0;
+    padding: 3px 14px;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--accent-primary);
+    font-size: 12px;
+    line-height: 1.5;
+    cursor: pointer;
+}
+
+.agent-message-toggle:hover {
+    background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+}
