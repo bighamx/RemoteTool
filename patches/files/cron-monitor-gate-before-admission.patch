@@ -1,0 +1,57 @@
+diff --git a/cron/monitor.py b/cron/monitor.py
+index d84a952c36..c134b897f0 100644
+--- a/cron/monitor.py
++++ b/cron/monitor.py
+@@ -152,12 +152,15 @@ def job_has_monitor(job: dict) -> bool:
+     return bool(_field(job, "monitor_script") or _field(job, "monitor_url"))
+ 
+ 
+-def check_monitor(job: dict) -> MonitorOutcome:
++def check_monitor(job: dict, *, persist: bool = True) -> MonitorOutcome:
+     """Run the monitor source and decide whether the agent should run.
+ 
+     On change (or first run) the new hash + snapshot are persisted BEFORE the agent runs — detection
+     time is the state boundary, so a failed agent run doesn't re-alert on the same content forever.
+     On failure nothing is persisted.
++
++    ``persist=False`` is the caller-side peek: it reports ``changed`` / the context block but never
++    writes monitor state, so the real (admitting) evaluation still sees the change and persists it.
+     """
+     job_id = str(job.get("id") or "")
+     ok, output = _run_monitor_source(job)
+@@ -193,7 +196,8 @@ def check_monitor(job: dict) -> MonitorOutcome:
+             f"### Diff (previous → current)\n\n```diff\n{diff}\n```\n\n" + current
+         )
+ 
+-    _persist_monitor_state(job_id, new_hash, output)
++    if persist:
++        _persist_monitor_state(job_id, new_hash, output)
+     return MonitorOutcome(ok=True, changed=True, first_run=first_run, context_block=context_block)
+ 
+ 
+diff --git a/cron/scheduler_authority.py b/cron/scheduler_authority.py
+index a49fab2e57..def31f2d78 100644
+--- a/cron/scheduler_authority.py
++++ b/cron/scheduler_authority.py
+@@ -134,6 +134,21 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
+         async with connect_gateway() as client:
+             return await observe(lambda op, data: client.rpc('cron.' + op, **data))
+ 
++    # LOCAL PATCH (cron-monitor-gate-before-admission): `submit` below admits the fire into the
++    # unified runtime, and admission is what mints the fire's session row. A monitor tick whose
++    # source has not changed never runs an agent, so admitting it first left one empty session
++    # ("<job name> · <time>", 0 messages, end_reason=cron_suppressed) behind on every tick — twelve
++    # an hour for a 5-minute monitor. Decide that case HERE, before any admission: persist=False
++    # means the peek writes no monitor state, so a CHANGED tick is still re-evaluated and persisted
++    # by the admitted run exactly as before (the monitor source runs once more on a changed tick).
++    from cron.scheduler import _apply_monitor_gate
++    _job_name = str(job.get('name') or job.get('prompt') or job['id'])
++    _peek, _peek_extra, _ = _apply_monitor_gate(job, job['id'], _job_name, extra_prompt, persist=False)
++    if _peek is not None:
++        # unchanged source (silent no_change) or a monitor source failure that must still alert:
++        # returned without an admission, so this fire creates no session row at all.
++        return _peek
++
+     try:
+         if owner is not None:
+             authority, loop = owner

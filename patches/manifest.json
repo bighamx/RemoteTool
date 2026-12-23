@@ -79,6 +79,22 @@
       "goal": "让 cron 在没有实际产出(静默 [SILENT]、闸门抑制)时不残留空 session：cron/scheduler.py 的 _finalize_cron_session 开头(写标题之前)调 session_db.sessions.delete_if_empty(cron_session_id, media_root=str(native_inputs_root()))，删除成功即 return；cron/scheduler_session_cleanup.py 的 _end_suppressed_cron_session 在 end() 之后、写标题之前同样删除空行。该函数拒绝带消息/标题/租约/子会话的行，异常只记 debug。"
     },
     {
+      "id": "cron-monitor-gate-before-admission",
+      "title": "监控型定时任务无变化时不再创建空会话",
+      "summary": "每 5 分钟轮询一次的监控任务（如信箱监控）判定没有变化时，从准入前就早退，不再在会话列表里留下空会话。",
+      "detail": "在 cron 准入（admission 会创建 session 行）之前先对 monitor 闸门做一次只读窥探（不持久化监控状态）；无变化或监控源失败告警时直接返回、这条 fire 不产生任何会话行。有变化时后续准入路径照旧重新评估并持久化，语义不变。与「清理定时任务留下的空会话」互补：它从源头不建行，后者兜底删空行。",
+      "hermes_version": "1.0.4",
+      "files": [
+        "cron/monitor.py",
+        "cron/scheduler_authority.py"
+      ],
+      "patch_files": [
+        "cron-monitor-gate-before-admission.patch"
+      ],
+      "restart": true,
+      "goal": "在 cron 准入前先判定 monitor 闸门，避免无变化的监控 tick 也因 admission 创建空 session 行：cron/monitor.py 的 check_monitor(job, *, persist=True) 增加 persist=False 的只读窥探（照常跑监控源、算 hash、给出 changed 与 context block，但不写 monitor 状态）；cron/scheduler_authority.py 的 run_canonical_job 在任何 admission 之前调用 _apply_monitor_gate(job, job_id, job_name, extra_prompt, persist=False)，若返回早退结果（监控源无变化，或监控源失败需要告警）就直接返回该结果、不再 admit；有变化时不早退，由后续正常准入路径重新评估并照常持久化状态。"
+    },
+    {
       "id": "any-source-session-resume-2",
       "title": "手机端可以继续任何来源的会话",
       "summary": "在命令行或桌面端发起的会话, 手机/网页也能接着聊, 不再报权限拒绝。",
