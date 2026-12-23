@@ -43,6 +43,10 @@ internal static class CodexDesktopActivity
             }
             foreach (var field in new[] { "available", "running", "activity_id", "kind", "started_at", "phase_started_at" }) activity[field] = desktop[field]?.DeepClone();
         }
+        if (activity.B("running") && activity.S("activity_id") == desktop.S("activity_id") &&
+            desktop.L("event_count") >= activity.L("event_count") && desktop["progress"] is JsonArray progress) {
+            activity["progress"] = progress.DeepClone(); activity["event_count"] = desktop["event_count"]?.DeepClone();
+        }
         activity["observed_only"] = true; activity["source"] = "desktop";
         if (!activity.B("running")) { activity["progress"] = new JsonArray(); activity["event_count"] = 0; }
     }
@@ -69,9 +73,17 @@ internal static class CodexDesktopActivity
         var phaseStart = onlyCompaction ? start : compacting ? 0 : start;
         var statuses = new JsonObject();
         foreach (var t in turns.Where(t => t != null && t.S("turnId").Length > 0).OrderBy(t => t.L("turnStartedAtMs")).TakeLast(64)) statuses[t.S("turnId")] = t.S("status");
+        var progress = new JsonArray();
+        var tools = items.Where(item => item.S("id").Length > 0 &&
+            item.S("type") is not ("userMessage" or "agentMessage" or "reasoning" or "userInputResponse" or "contextCompaction" or "error")).ToArray();
+        foreach (var item in tools.TakeLast(30)) {
+            var preview = CodexToolEvent.Preview(item.S("command", item.S("query", item.S("arguments"))));
+            progress.Add(Obj(("id", item.S("id")), ("tool", item.S("tool", item.S("name", item.S("type")))),
+                ("preview", preview), ("status", CodexToolEvent.Status(item, turn))));
+        }
         return Obj(("available", true), ("running", status == "inProgress"), ("status", status),
             ("activity_id", turn.S("turnId")), ("kind", compacting || onlyCompaction ? "compact" : "task"),
-            ("turn_statuses", statuses),
+            ("turn_statuses", statuses), ("progress", progress), ("event_count", tools.Length),
             ("started_at", start > 0 ? (object)start : null), ("phase_started_at", phaseStart > 0 ? (object)phaseStart : null));
     }
 }
