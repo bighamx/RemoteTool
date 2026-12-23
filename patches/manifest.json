@@ -3,6 +3,17 @@
   "schema": 1,
   "patches": [
     {
+      "id": "api-binding-route-recovery",
+      "title": "QQ 与网页反复接续不再发生绑定冲突",
+      "summary": "修复已接续过 API 的会话被 QQ 等入口再次使用后，网页或手机继续时报 admission_conflict 的问题。",
+      "detail": "用于已启用跨来源接续的 Hermes。校验原 API 收据，在会话空闲且无结果待确认时恢复绑定；保留会话来源、历史、QQ 路由和页面订阅。",
+      "hermes_version": "0.22",
+      "files": ["persistence/sqlite/authority/_binding_api.py", "gateway/session_api.py"],
+      "patch_files": ["api-binding-route-recovery.patch"],
+      "restart": true,
+      "goal": "在已有 any-source-session-resume-2 的基础上修复重复跨端接续：已有 API 收据不能直接 return，先验证 profile/session/route/entry/origin 身份，当前行已吻合时保持原 FIFO 行为；外国来源行被 QQ 等入口重新命名后，仅在整条运行时 lineage 无 queued/started/unknown admission、活跃 worker、轮次租约或压缩锁时恢复 API 路由，复用原收据而不创建会话或改写来源。继续拒绝声明键、托管房间及其他绑定身份冲突。restore_api_session 切换已有 LiveSession 时保留对象、事件流和订阅。覆盖 QQ→Web→QQ→Web、忙碌/未知执行/租约拒绝、身份冲突、已有 API 队列和历史保留测试。"
+    },
+    {
       "id": "prompt-progress-notes",
       "title": "让 Hermes 在干活时说话",
       "summary": "模型每次调用工具前先用一两句说明自己在做什么。长任务期间不再干等, 也能看出它准备改哪些东西。",

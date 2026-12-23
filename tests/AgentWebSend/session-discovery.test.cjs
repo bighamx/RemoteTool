@@ -59,6 +59,29 @@ test('session ID remains searchable when the desktop name differs from the origi
     assert.equal(options.computed.filteredSessions.call(state)[0].title,'优化web');
 });
 
+test('older native pins appear first while preserving native order, selection and pagination',async()=>{
+ const {state,api,options}=createHarness([],'hermes');
+ const recent={id:'recent',title:'match recent'},pin={id:'old-pin',pinned:true,title:'match pin'};
+ state.sessions=[recent,pin];state.search='';state.offset=50;state.hasMore=true;
+ const visible=()=>Array.from(options.computed.filteredSessions.call(state),row=>row.id);
+ assert.deepEqual(visible(),['old-pin','recent']);assert.equal(state.sessions[0],recent);
+ api.get=async()=>({data:[{id:'older',title:'match older'},{id:'second-pin',pinned:true,title:'match second'}],limit:50,has_more:false});
+ await state.moreSessions();
+ assert.deepEqual(visible(),['old-pin','second-pin','recent','older']);assert.equal(state.offset,100);
+ pin.pinned=false;state.search='match';
+ assert.deepEqual(visible(),['second-pin','recent','old-pin','older']);
+ state.search='old-pin';assert.deepEqual(visible(),['old-pin']);
+});
+
+test('background pin changes immediately update presentation without replacing the active chat',async()=>{
+ const {state,api,options}=createHarness([],'hermes');
+ state.sessions=[{id:'session-1'},{id:'pinned-later'}];state.search='';state.draft='keep draft';
+ api.get=async()=>({data:[{id:'session-1'},{id:'pinned-later',pinned:true}],has_more:false});
+ await state.refreshSessionStatuses();
+ assert.equal(options.computed.filteredSessions.call(state)[0].id,'pinned-later');
+ assert.equal(state.selectedId,'session-1');assert.equal(state.draft,'keep draft');
+});
+
 test('Hermes native cron-sourced conversations survive repeated automatic refreshes',async()=>{
  const {state,api}=createHarness([],'hermes');
  const id='local-a400087420900f69624f9178c4acb6b420f119a53215200b8ef793d75ceda71d';

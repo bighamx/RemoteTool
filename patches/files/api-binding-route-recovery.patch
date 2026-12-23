@@ -1,0 +1,71 @@
+diff --git a/persistence/sqlite/authority/_binding_api.py b/persistence/sqlite/authority/_binding_api.py
+index 1388670..bd02481 100644
+--- a/persistence/sqlite/authority/_binding_api.py
++++ b/persistence/sqlite/authority/_binding_api.py
+@@ -46,13 +46,41 @@ def bind_api(holder, *, epoch, session_id, route, storage_source, title, declare
+             raise AuthorityRefusal('chain_moved')
+         saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
+                              (_BINDING_PREFIX + session_id,)).fetchone()
++        binding = None
+         if saved is not None:
+             binding = json.loads(saved[0])
+             if binding.get('storage_source', 'api_server') != storage_source:
+                 raise AuthorityRefusal('permission_denied')
+             if declared_key and binding.get('declared_key') != declared_key:
+                 raise AuthorityRefusal('admission_conflict')
+-            return
++            # LOCAL PATCH (api-binding-route-recovery): a messaging lane can legitimately
++            # name this already-adopted conversation again. The receipt is durable identity,
++            # not proof that the session row still carries the API route.
++            stored_entry = binding.get('entry') or {}
++            stored_source = stored_entry.get('origin') or {}
++            if (binding.get('session_id') != session_id or binding.get('route') != route
++                    or binding.get('profile_id') != receipt.get('profile_id')
++                    or stored_entry.get('session_id') != session_id
++                    or stored_entry.get('session_key') != route
++                    or stored_source.get('platform') != 'api_server'
++                    or stored_source.get('chat_id') != session_id
++                    or stored_source.get('user_id') != source['user_id']):
++                raise AuthorityRefusal('admission_conflict')
++            current = conn.execute('SELECT source,session_key,chat_id,user_id FROM sessions WHERE id=?',
++                                   (session_id,)).fetchone()
++            if current is None:
++                raise AuthorityRefusal('not_found')
++            if (current['session_key'], current['chat_id'], current['user_id']) == (route, session_id, source['user_id']):
++                return
++            if current['source'] in ('api_server', 'bot_room'):
++                raise AuthorityRefusal('admission_conflict')
++            from ._runtime_guards import require_idle
++            from ..workers._runtime_workers import runtime_lineage
++            from .._state.errors import SessionCompressionInProgressError, SessionTurnLeaseLostError
++            try:
++                require_idle(holder, conn, sorted(runtime_lineage(conn, session_id)))
++            except (SessionCompressionInProgressError, SessionTurnLeaseLostError):
++                raise AuthorityRefusal('session_busy') from None
+         if declared_key:
+             existing_declared = conn.execute('SELECT value FROM state_meta WHERE key=?',
+                 (_DECLARED_PREFIX + declared_key,)).fetchone()
+@@ -104,8 +132,9 @@ def bind_api(holder, *, epoch, session_id, route, storage_source, title, declare
+         conn.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?) "
+                      'ON CONFLICT(scope,session_key) DO UPDATE SET entry_json=excluded.entry_json',
+                      (route, _json(entry), now))
+-        conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)',
+-                     (_BINDING_PREFIX + session_id, _json(receipt)))
++        if binding is None:
++            conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)',
++                         (_BINDING_PREFIX + session_id, _json(receipt)))
+     holder._execute_write(write)
+ 
+ 
+diff --git a/gateway/session_api.py b/gateway/session_api.py
+index 72b027c..9207b94 100644
+--- a/gateway/session_api.py
++++ b/gateway/session_api.py
+@@ -331,5 +331,6 @@ def restore_api_session(authority, session_id):
+         # LOCAL PATCH (any-source-session-resume-2): take the id over from a live entry owned by
+         # another surface; keeping it would leave the turn without an API adapter (503
+         # runtime_draining).
+-        authority.sessions[session_id] = LiveSession(source, entry.session_key)
++        # Keep existing viewers and execution/control state across an idle lane switch.
++        live.source, live.route = source, entry.session_key
+     return SessionRef(authority.profile_id, session_id)

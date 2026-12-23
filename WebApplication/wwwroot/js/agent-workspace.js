@@ -153,7 +153,13 @@
                 const provider=this.models.find(item=>this.providerMatches(item,selection.provider));
                 return `提供方：${provider?.name||selection.provider||'默认'}（点击修改模型）`;
             },
-            filteredSessions() { const q=this.search.trim().toLowerCase(); return q?this.sessions.filter(s=>`${s.title||''} ${s.preview||''} ${s.cwd||''} ${s.id||''}`.toLowerCase().includes(q)):this.sessions; },
+            filteredSessions() {
+                const q=this.search.trim().toLowerCase();
+                const rows=q?this.sessions.filter(s=>`${s.title||''} ${s.preview||''} ${s.cwd||''} ${s.id||''}`.toLowerCase().includes(q)):this.sessions;
+                // Native pages back-fill older pins but retain recency order. Match the App's
+                // stable pin-first presentation without changing pagination or server order.
+                return [...rows.filter(s=>s.pinned),...rows.filter(s=>!s.pinned)];
+            },
             displayedGroups() {
                 const rows=this.filteredSessions;
                 if(!(this.groupByProject&&this.agent==='codex')) return [{key:'__all__',name:'',rows}];
