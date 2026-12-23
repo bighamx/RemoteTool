@@ -47,6 +47,25 @@ jobs:
           test -n "$KEYSTORE_BASE64" || { echo 'Original Android signing key is not configured'; exit 1; }
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/android-signing.keystore"
           chmod 600 "$RUNNER_TEMP/android-signing.keystore"
+      - name: Prefetch Robolectric runtime jars
+        shell: bash
+        run: |
+          # Robolectric 在测试运行时才去 Maven 拉 android-all; runner 直连 repo1 常失败
+          # (MavenArtifactFetcher IOException), 先用 curl 重试写入本地 m2, 让测试命中缓存。
+          base="$HOME/.m2/repository/org/robolectric/android-all-instrumented"
+          fetch() {
+            local ver="$1" name="$2"
+            local dir="$base/$ver"
+            mkdir -p "$dir"
+            for ext in jar pom jar.sha512 pom.sha512; do
+              local file="$name.$ext"
+              [ -s "$dir/$file" ] && continue
+              curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$dir/$file" \
+                "https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/$ver/$file" || return 1
+            done
+          }
+          fetch 9-robolectric-4913185-2-i7 android-all-instrumented-9-robolectric-4913185-2-i7
+          fetch 14-robolectric-10818077-i7 android-all-instrumented-14-robolectric-10818077-i7
       - name: Validate both Apps
         shell: bash
         run: |
