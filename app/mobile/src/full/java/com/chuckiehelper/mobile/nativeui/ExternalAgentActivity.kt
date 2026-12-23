@@ -26,7 +26,8 @@ internal fun externalActivityEvents(snapshot: JSONObject?): List<HermesEvent> {
     if (snapshot == null) return emptyList()
     val tools = snapshot.array("progress").objects().map {
         HermesEvent(when (it.optString("status")) { "completed" -> "完成"; "failed" -> "失败"; else -> "执行中" },
-            it.optString("tool"), it.optString("preview"))
+            it.optString("tool"), it.optString("preview"),
+            it.optString("id").ifBlank { it.optString("item_id") }.takeIf { id -> id.isNotBlank() && id != "null" })
     }
     val description = snapshot.optString("activity_text").takeIf { it.isNotBlank() && it != "null" }
     return if (description == null) tools else tools + HermesEvent("进度", description)

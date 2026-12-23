@@ -480,7 +480,8 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
     }?.second
     val executionEvents get() = if (runId != null) {
         val saved = currentRunActivity
-        if (saved != null && (!streamConnected || events.isEmpty() || streamGap)) externalActivityEvents(saved).ifEmpty { events } else events
+        if (saved != null && (!streamConnected || events.isEmpty() || streamGap ||
+                agent == "codex" && saved.optInt("event_count") > eventCount)) externalActivityEvents(saved).ifEmpty { events } else events
     } else externalActivityEvents(externalActivity)
     val executionEventCount get() = if (runId != null) maxOf(eventCount, currentRunActivity?.optInt("event_count") ?: 0) else externalActivity?.optInt("event_count") ?: 0
     val executionState get() = if (requestingCompaction) "正在提交压缩请求" else if (streamCompacting || externalActivityCompacting(currentRunActivity)) "正在压缩上下文" else if (runId != null) state else if (isClaude) { if (externalActivity?.cleanSetting("external_status") == "busy") "电脑上正在执行" else "电脑占用中" } else externalActivityLabel(externalActivity)
@@ -3029,7 +3030,8 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
 
     /** A live run receipt can outlast its SSE transport. Rebuild progress from durable tool rows. */
     private suspend fun refreshRunActivity(id: String, session: String, connection: NativeApi) {
-        if (agent != "hermes" || (streamConnected && events.isNotEmpty() && !streamGap) || executionCompacting) return
+        if (agent !in setOf("hermes", "codex") || executionCompacting) return
+        if (agent == "hermes" && streamConnected && events.isNotEmpty() && !streamGap) return
         val now = activityClock()
         if (runActivityAttempt?.let { it.first == id && now - it.second < 5_000L } == true) return
         runActivityAttempt = id to now
@@ -3309,9 +3311,13 @@ class HermesModel(application: Application, deviceId: String, val agent: String 
                                     }
                                     "tool.completed",
                                     "tool.failed" -> {
-                                        events = completeToolEvent(events, event.optString("tool"),
-                                            event.optString("item_id").ifBlank { event.optString("call_id") }.takeIf { it.isNotBlank() },
-                                            event.optBoolean("error") || event.optString("event") == "tool.failed")
+                                        val itemId = event.optString("item_id").ifBlank { event.optString("call_id") }.takeIf { it.isNotBlank() && it != "null" }
+                                        val unseen = itemId != null && events.none { it.itemId == itemId }
+                                        val preview = event.optString("preview").let { if (agent == "codex") compactCodexToolPreview(it) else it }
+                                            .replace(Regex("\\s+"), " ").take(200)
+                                        events = completeToolEvent(events, event.optString("tool"), itemId,
+                                            event.optBoolean("error") || event.optString("type", event.optString("event")) == "tool.failed", preview)
+                                        if (unseen) eventCount++
                                     }
                                 }
                             }
