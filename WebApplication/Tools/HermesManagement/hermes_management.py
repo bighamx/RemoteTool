@@ -41,6 +41,12 @@ if _bootstrap and _bootstrap.origin:
             sys.exit(subprocess.call([str(_python), str(Path(__file__).resolve()), *sys.argv[1:]]))
 import hermes_bootstrap
 
+
+def _resolve_session_id(db, session_id):
+    # Hermes 1.0.4 起 SessionDB 只保留插件指南列出的方法, resolve_resume_session_id 更名为 resolve_session_id。
+    fn = getattr(db, "resolve_resume_session_id", None) or getattr(db, "resolve_session_id", None)
+    return fn(session_id) if fn is not None else session_id
+
 def api_server_action(action, body):
     """Detect or enable Hermes' loopback API Server in the user's .env.
 
@@ -157,7 +163,7 @@ def main():
                 for row in titles[:50]:
                     rows[row["id"]] = dict(row)
                 for hit in hits[:50]:
-                    session_id = db.resolve_resume_session_id(hit["session_id"])
+                    session_id = _resolve_session_id(db, hit["session_id"])
                     if session_id not in rows:
                         row = db.get_session(session_id)
                         if not row or row.get("hidden") or row.get("archived"):
@@ -181,7 +187,7 @@ def main():
             from hermes_state import SessionDB
             from hermes_message_actions import message_action, gateway_rewind
             body = request.get("body") or {}
-            if body.get("operation") == "rewind" and not hasattr(SessionDB, "resolve_resume_session_id"):
+            if body.get("operation") == "rewind" and not hasattr(SessionDB, "resolve_resume_session_id") and not hasattr(SessionDB, "resolve_session_id"):
                 result = gateway_rewind(body)
             else:
                 db = SessionDB()
@@ -217,7 +223,7 @@ def main():
         with contextlib.redirect_stdout(io.StringIO()):
             from hermes_context import open_context_reader, session_context_usage
             with open_context_reader() as db:
-                session_id = db.resolve_resume_session_id(str((request.get("body") or {}).get("session_id") or ""))
+                session_id = _resolve_session_id(db, str((request.get("body") or {}).get("session_id") or ""))
                 row = db.get_session(session_id)
                 if not row: raise ValueError("Session not found")
                 config = row.get("model_config") or {}
@@ -323,7 +329,7 @@ def compress_session(body):
     holder = f"chuckie-mobile:pid={os.getpid()}:id={uuid.uuid4().hex}"
     leased = False
     try:
-        session_id = db.resolve_resume_session_id(session_id)
+        session_id = _resolve_session_id(db, session_id)
         row = db.get_session(session_id)
         if not row: raise ValueError("Session not found")
         if not db.try_acquire_session_turn_lease(session_id, holder, ttl_seconds=960, patience_s=0.5):

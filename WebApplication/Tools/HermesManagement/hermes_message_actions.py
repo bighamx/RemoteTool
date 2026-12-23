@@ -70,6 +70,12 @@ async def _gateway_rewind(client, body):
     return {"rewound": True, "rewound_count": result["rewound_count"]}
 
 
+
+def _resolve_session_id(db, session_id):
+    # Hermes 1.0.4 起 SessionDB 只保留插件指南列出的方法, resolve_resume_session_id 更名为 resolve_session_id。
+    fn = getattr(db, "resolve_resume_session_id", None) or getattr(db, "resolve_session_id", None)
+    return fn(session_id) if fn is not None else session_id
+
 def gateway_rewind(body):
     import asyncio
     from hermes_cli.gateway_client import GatewayRPCError
@@ -139,7 +145,7 @@ def _native_rewind_target(target):
 
 def message_action(db, body):
     session_id = str(body.get("session_id") or "")
-    session_id = db.resolve_resume_session_id(session_id)
+    session_id = _resolve_session_id(db, session_id)
     source = db.get_session(session_id)
     if not source:
         raise ValueError("Session not found")

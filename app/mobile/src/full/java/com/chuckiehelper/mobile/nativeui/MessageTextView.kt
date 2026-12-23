@@ -14,6 +14,8 @@ import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import io.noties.markwon.Markwon
+import io.noties.markwon.ext.tables.TableRowSpan
+import io.noties.markwon.ext.tables.TableSpan
 
 internal fun messageFooterFits(lastLineRight: Float, width: Int, footerWidth: Float, gap: Float): Boolean =
     lastLineRight + footerWidth + gap <= width + 0.5f
@@ -134,11 +136,17 @@ internal class MessageTextView(context: Context) : TextView(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        if (footer.isEmpty()) return
         val maxWidth = when (MeasureSpec.getMode(widthMeasureSpec)) {
             MeasureSpec.UNSPECIFIED -> Int.MAX_VALUE
             else -> MeasureSpec.getSize(widthMeasureSpec)
         }
+        // Markwon 的表格在测量阶段报不出真实宽度，wrap-content 的 TextView 会被压成
+        // 很窄的一条，列里每个字符都被折行。带表格的消息直接按可用宽度铺满。
+        val spannedText = text as? Spanned
+        val table = spannedText != null && (spannedText.getSpans(0, text.length, TableRowSpan::class.java).isNotEmpty() || spannedText.getSpans(0, text.length, TableSpan::class.java).isNotEmpty())
+        if (table && maxWidth != Int.MAX_VALUE && measuredWidth != maxWidth)
+            super.onMeasure(MeasureSpec.makeMeasureSpec(maxWidth, MeasureSpec.EXACTLY), heightMeasureSpec)
+        if (footer.isEmpty()) return
         // A short bubble grows horizontally to include metadata, instead of adding a line.
         val textLayout = layout ?: return
         val last = textLayout.lineCount - 1
