@@ -57,15 +57,3 @@ index 1388670..bd02481 100644
      holder._execute_write(write)
  
  
-diff --git a/gateway/session_api.py b/gateway/session_api.py
-index 72b027c..9207b94 100644
---- a/gateway/session_api.py
-+++ b/gateway/session_api.py
-@@ -331,5 +331,6 @@ def restore_api_session(authority, session_id):
-         # LOCAL PATCH (any-source-session-resume-2): take the id over from a live entry owned by
-         # another surface; keeping it would leave the turn without an API adapter (503
-         # runtime_draining).
--        authority.sessions[session_id] = LiveSession(source, entry.session_key)
-+        # Keep existing viewers and execution/control state across an idle lane switch.
-+        live.source, live.route = source, entry.session_key
-     return SessionRef(authority.profile_id, session_id)
