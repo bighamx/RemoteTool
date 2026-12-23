@@ -23,9 +23,9 @@ import androidx.compose.ui.unit.dp
 
 /**
  * 单条消息气泡的折叠阈值：内容自然高度超过它时默认折叠，点击展开。
- * 420dp 约 20 行正文——再长的回答整段铺开会把时间线撑到几千像素。
+ * 600dp 约 28 行正文——再长的回答整段铺开会把时间线撑到几千像素。
  */
-internal val MessageCollapseHeight: Dp = 420.dp
+internal val MessageCollapseHeight: Dp = 600.dp
 
 /**
  * 包住一条消息的正文：自然高度不超过 [maxCollapsedHeight] 时原样显示；
