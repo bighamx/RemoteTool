@@ -161,9 +161,17 @@ internal sealed class CodexAccountStore
     public JsonObject WarmupAuth(string id) => ReadWorkspaceAuth(id, allAccounts: true);
     private JsonObject ReadWorkspaceAuth(string id, bool allAccounts) {
         using var guard = Lock();
-        var row = Read()["accounts"]![id] as JsonObject ?? throw new CodexError("工作空间登录记录不存在", 404);
+        var data = Read();
+        var row = data["accounts"]![id] as JsonObject ?? throw new CodexError("工作空间登录记录不存在", 404);
         var saved = row["auth"]?.DeepClone() as JsonObject ?? throw new CodexError("该工作空间需要重新登录");
         var identity = Identity(saved); var current = CurrentAuth();
+        // Adopt the entire owner's snapshot, never mix independently rotated tokens.
+        var external = CodexGatewayLogin.Read(home, saved);
+        if (external != null) {
+            saved = external;
+            row["auth"] = saved.DeepClone(); row["token_updated_at_ms"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            CodexJson.Atomic(path, data);
+        }
         // Missing current login (custom provider or logged out) has no email to match;
         // serve the saved workspace credentials so usage and switching still work.
         if (current.Count > 0) {
@@ -174,7 +182,8 @@ internal sealed class CodexAccountStore
                 if (allAccounts) return saved;
                 throw new CodexError("只能查询当前账户的工作空间", 403);
             }
-            return identity.S("workspace_id") == source.S("workspace_id") ? current : saved;
+            return identity.S("workspace_id") == source.S("workspace_id") &&
+                CodexGatewayLogin.AccessExpiry(current) >= CodexGatewayLogin.AccessExpiry(saved) ? current : saved;
         }
         return saved;
     }

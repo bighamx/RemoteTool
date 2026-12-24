@@ -83,13 +83,15 @@ internal static class CodexWorkspaceUsage
         var root = Path.GetFullPath(Path.Combine(privateRoot, "usage-probes"));
         var probe = Path.Combine(root, Guid.NewGuid().ToString("N"));
         var identity = CodexAccountStore.Identity(auth);
+        if (CodexGatewayLogin.Owned(auth) && CodexGatewayLogin.AccessExpiry(auth) <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 60)
+            throw new CodexError("此登录由 Codex++ 管理，请在 Codex++ 刷新该工作空间登录后重试", 409, "workspace_login_owner_refresh_required", "rejected");
         Directory.CreateDirectory(probe);
         try {
             Atomic(Path.Combine(probe, "auth.json"), auth);
             await using var client = new CodexRpc(executable, probe, new Dictionary<string, string>(), _ => Task.CompletedTask,
                 "cli_auth_credentials_store=\"file\"", "forced_chatgpt_workspace_id=" + JsonValue.Create(identity.S("workspace_id"))!.ToJsonString());
             await client.Initialize(ct);
-            var account = await client.Call("account/read", Obj(("refreshToken", true)), ct);
+            var account = await client.Call("account/read", Obj(("refreshToken", !CodexGatewayLogin.Owned(auth))), ct);
             if (account["account"] == null)
                 throw new CodexError("工作空间登录已失效，请重新登录该工作空间，或同步电脑当前登录后重试", 409, "workspace_login_expired", "rejected");
             var refreshed = CodexJson.Read(Path.Combine(probe, "auth.json"));
@@ -201,7 +203,10 @@ internal static class CodexWorkspaceUsage
         // Each request uses this workspace's own token AND routing header, never a live
         // app-server's cached account. A valid access token does not require forced refresh.
         try { return (await Direct(auth, ct), auth.DeepClone().AsObject()); }
-        catch (CodexError error) when (error.Status == 401) { }
+        catch (CodexError error) when (error.Status == 401) {
+            if (CodexGatewayLogin.Owned(auth))
+                throw new CodexError("此登录由 Codex++ 管理，请在 Codex++ 刷新该工作空间登录后重试", 409, "workspace_login_owner_refresh_required", "rejected");
+        }
         var probe = await Probe(executable, privateRoot, auth, (_, refreshed, token) => Direct(refreshed, token), ct);
         return (probe.Result, probe.Auth);
     }
