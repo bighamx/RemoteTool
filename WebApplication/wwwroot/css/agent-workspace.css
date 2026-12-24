@@ -3133,9 +3133,9 @@ body .agent-workspace .agent-setup-banner strong {
     .agent-workspaces-modal .ivu-modal-content { max-height: calc(100dvh - 16px); }
 }
 
-/* 长消息气泡折叠：超过约 420px 的高气泡默认折叠，点击展开 */
+/* 长消息气泡折叠：超过约 800px 的高气泡默认折叠，点击展开 */
 .agent-message.is-collapsed .agent-message-text {
-    max-height: 420px;
+    max-height: 800px;
     overflow: hidden;
     -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 64px), transparent);
     mask-image: linear-gradient(to bottom, #000 calc(100% - 64px), transparent);

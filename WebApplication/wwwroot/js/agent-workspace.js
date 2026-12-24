@@ -714,7 +714,7 @@
             },
             measureTallMessages() {
                 const root=this.$refs.timeline; if(!root||!root.querySelectorAll) return;
-                const limit=420; const next={...this.tallMessages}; let changed=false;
+                const limit=800; const next={...this.tallMessages}; let changed=false;
                 root.querySelectorAll('.agent-message[data-msg-key]').forEach(el=>{
                     const key=el.getAttribute('data-msg-key'); if(!key) return;
                     const text=el.querySelector('.agent-message-text'); if(!text) return;
